@@ -5,7 +5,13 @@
 # the actual symptom was a confusing "could not create work tree dir ''"
 # from the FetchContent git clone step, not a clear version error.
 cmake_minimum_required(VERSION 3.17)
-project(AmpForge)
+# Single source of truth for the version the running app reports to its
+# update checker. Release CI overrides this with the git tag (see the
+# installer scripts / .github workflows), while a local build keeps this
+# default - keep it in sync with installer/{linux,macos}/package.sh and
+# installer/windows/ampforge.nsi when bumping by hand.
+set(AMPFORGE_VERSION "0.6.0" CACHE STRING "AmpForge release version")
+project(AmpForge VERSION ${AMPFORGE_VERSION})
 
 # core/*.hpp (shared by every plugin, including the 01-gain/02-amp/03-screamer
 # scaffolding ones that don't link nam_core and so don't otherwise get a C++

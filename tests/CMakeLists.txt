@@ -1,20 +1,25 @@
-# Unit tests for the header-only DSP in core/.
+# Unit tests for the header-only DSP in core/, plus the plugin's DPF-free
+# preset file format (plugins/04-chain/PresetFile.hpp).
 #
 # These deliberately don't link DPF or nam_core: everything under core/ is
-# header-only and free of plugin-framework dependencies, so the whole
-# suite builds in a couple of seconds and runs anywhere a compiler does -
-# including CI, where the point is to catch a broken DSP change long
-# before anyone builds a plugin and loads it into a DAW.
+# header-only and free of plugin-framework dependencies, and the preset
+# format was factored out of ChainUI.cpp specifically so it is too. The
+# whole suite builds in a couple of seconds and runs anywhere a compiler
+# does - including CI, where the point is to catch a broken DSP change (or
+# a preset-format change that would stop old files loading) long before
+# anyone builds a plugin and loads it into a DAW.
 
 add_executable(ampforge_tests
     main.cpp
     test_biquad.cpp
     test_blocks.cpp
     test_effectchain.cpp
-    test_pitchdetector.cpp)
+    test_pitchdetector.cpp
+    test_presetfile.cpp)
 
 target_include_directories(ampforge_tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../core")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/04-chain")
 
 target_compile_features(ampforge_tests PRIVATE cxx_std_17)
 

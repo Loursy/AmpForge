@@ -7,10 +7,11 @@ AmpForge is a single plugin — not a chain of separate plugins bolted
 together in a DAW — that hosts a full, reorderable pedalboard-and-amp
 chain internally, in the spirit of Guitar Rig / BIAS FX. It ships as
 **VST3**, **LV2**, **CLAP**, and a **standalone** app (JACK/PipeWire on
-Linux, CoreAudio on macOS), all built from one codebase. A **Windows
-installer** (VST3/CLAP/LV2, cross-compiled from the same codebase) and
-a **macOS build** (VST3/CLAP/LV2/standalone, built natively) are also
-available - see [Download](#download) below.
+Linux, WASAPI on Windows, CoreAudio on macOS), all built from one
+codebase. A **Windows installer** (VST3/CLAP/LV2 plus the standalone,
+cross-compiled from the same codebase) and a **macOS build**
+(VST3/CLAP/LV2/standalone, built natively) are also available - see
+[Download](#download) below.
 
 Linux has never really had a good, free, actively-developed answer to
 Guitar Rig or BIAS FX. AmpForge is an attempt at exactly that, now
@@ -31,8 +32,10 @@ removes them again. Prefer to build it yourself, or install each
 format individually? See [Building from source](#building-from-source)
 below.
 
-(Windows users: an installer - `AmpForge-Setup.exe` - is on the
-[Releases page](https://github.com/Loursy/AmpForge/releases) too.)
+(Windows users: an installer - `AmpForge-<version>-Setup.exe` - is on
+the [Releases page](https://github.com/Loursy/AmpForge/releases) too. It
+installs the VST3/CLAP/LV2 plugins and the standalone app with a Start
+Menu shortcut.)
 
 (macOS users: grab `AmpForge-<version>-macos.zip` from the same
 [Releases page](https://github.com/Loursy/AmpForge/releases), extract
@@ -42,7 +45,8 @@ it, and run `./install.sh` the same way - installs VST3/CLAP/LV2 into
 Apple Developer account behind this project), so `install.sh` clears
 the quarantine flag itself; installing by hand instead, run `xattr -dr
 com.apple.quarantine` on whatever you copied to get past Gatekeeper's
-"is damaged and can't be opened" dialog.)
+"is damaged and can't be opened" dialog. [docs/MACOS-SIGNING.md](docs/MACOS-SIGNING.md)
+is the runbook for closing that gap.)
 
 ## Features
 
@@ -110,7 +114,8 @@ com.apple.quarantine` on whatever you copied to get past Gatekeeper's
   boolean/integer/unit metadata for automation lanes.
 - Works as a **VST3**, **LV2**, or **CLAP** plugin in any compatible
   host on Linux, Windows, or macOS (Reaper, Carla, Bitwig, etc.), or as
-  a **standalone app** (JACK/PipeWire on Linux, CoreAudio on macOS).
+  a **standalone app** (JACK/PipeWire on Linux, WASAPI on Windows,
+  CoreAudio on macOS).
 
 ## Building from source
 
@@ -359,8 +364,17 @@ measured frequency response, the effect chain's ordering and
 reset-on-re-enable behaviour, delay timing, gate and compressor
 behaviour, the pitch detector, and a sweep that runs every block - then
 all of them chained together - through real audio to catch NaN/Inf and
-runaway gain. CI runs them on all three platforms (on Windows under
-Wine, since those binaries are cross-compiled).
+runaway gain. The preset file format has its own tests too: legacy
+header-less files, CRLF files from another platform, files with fewer or
+more parameter values, malformed values, truncated writes, and a
+newer-format header that must be left alone (see
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)). CI runs the suite on all
+three platforms (on Windows under Wine, since those binaries are
+cross-compiled). The Linux job also loads the built plugins with
+`pluginval` (VST3) and `lv2lint` (LV2), the macOS job runs `pluginval`,
+and the Windows job smoke-tests the standalone app under Wine - so a
+broken binary, a bad LV2 manifest, or a startup crash fails the build
+before it ships.
 
 ## Using it
 
@@ -371,9 +385,41 @@ Wine, since those binaries are cross-compiled).
   dropdown.
 - **In Carla / other LV2 hosts**: add it as an LV2 plugin named
   "AmpForge".
-- **Standalone**: run `ampforge_main` with JACK or PipeWire running,
-  and patch its input/output ports (e.g. with `qpwgraph` or
-  `catia`/`carla-patchbay`) to your interface.
+- **Standalone**: on Linux, run `ampforge_main` with JACK or PipeWire
+  running, and patch its input/output ports (e.g. with `qpwgraph` or
+  `catia`/`carla-patchbay`) to your interface. On Windows, launch
+  **AmpForge** from the Start Menu (installed by
+  `AmpForge-<version>-Setup.exe`); it uses your default Windows
+  input/output devices (change those in Windows Sound settings, then
+  restart AmpForge). On macOS, run the standalone binary; it talks to
+  CoreAudio directly.
+
+### Standalone audio settings
+
+On Linux, the standalone app has a **Settings** button in the top bar
+when JACK (or PipeWire's JACK layer) is running. It opens an audio panel -
+no shell commands or external patchbays needed for the common cases:
+
+- **Sample Rate** - request 44.1/48/88.2/96/176.4/192 kHz from the server.
+- **Buffer Size** - step through 32-2048 samples; the panel shows the
+  resulting latency in milliseconds so it's obvious which way to go for a
+  playable feel.
+- **Input / Output** - pick which physical capture/playback ports
+  AmpForge is patched to, then close the panel and play.
+
+Changes apply immediately. Buffer size works through JACK and falls back
+to PipeWire's `clock.force-quantum` metadata when the JACK call is
+refused. Sample-rate changes need PipeWire's `clock.force-rate`; a plain
+`jackd` fixes its rate at startup, so the panel reports that instead of
+silently doing nothing. This button only exists in the standalone app -
+in VST3/LV2/CLAP builds the host owns the audio device.
+
+On Windows and macOS that panel doesn't exist yet: DPF's native audio
+backend opens the system default input/output devices, and the rate is
+whatever the OS/device negotiates. To use a different device, change the
+default in the OS sound settings and restart the app. (A device picker is
+tracked in [Project status](#project-status); the Linux panel is the
+reference for what it should offer.)
 
 Custom presets you save from inside the plugin are stored at
 `~/.config/ampforge/user_presets.txt` and are shared across every
@@ -383,6 +429,35 @@ than DAW state — they don't travel *inside* a saved project file, though
 every parameter value you've dialed in does (that's standard host
 automation state, saved and restored with your project like any other
 plugin).
+
+### Updating AmpForge
+
+The standalone app checks GitHub Releases once at launch and shows an
+**Updates** button in the top bar when something newer is published.
+Clicking it opens a small dialog with the current/latest version and a
+link to the release page.
+
+- **Linux x86_64 standalone** — if the release publishes the
+  `AmpForge-<version>-linux-x86_64.tar.gz` asset and its SHA-256, the
+  dialog offers **Install update**. It downloads the tarball, verifies
+  the checksum, and atomically replaces the running executable; restart
+  AmpForge to finish. Nothing is installed unless you click that button.
+- **macOS standalone** — the dialog only notifies you and opens the
+  release page. Download the new zip and re-run `install.sh` as usual.
+- **Windows standalone** — the dialog only notifies you and opens the
+  release page. Run the newer `AmpForge-<version>-Setup.exe` to update (it
+  replaces the plugins and the standalone in place).
+- **Plugins (VST3/CLAP/LV2) and the Windows installer** — plugins never
+  make network requests on their own. Update them by running the newer
+  installer/package, exactly like any other plugin. Re-running
+  `install.sh` (Linux/macOS) or `AmpForge-<version>-Setup.exe` (Windows)
+  replaces the old files in place.
+
+Every release asset also gets a `<asset>.sha256` file next to it, so a
+manual download can be verified with `sha256sum -c` (Linux),
+`shasum -a 256 -c` (macOS), or `Get-FileHash` (Windows). The update
+check sends one request to `api.github.com` for the public release
+metadata; it doesn't send any machine or usage information.
 
 ### The pedals
 
@@ -539,31 +614,37 @@ Known gaps, tracked for future work:
   enough for a single instance at the IR lengths a speaker cab actually
   needs (capped at 4096 samples), but a future optimization opportunity
   if that ever changes.
-- The Windows installer only covers VST3/CLAP/LV2 - the standalone app
-  pulls in SDL2/RtAudio for its audio backend, and cross-compiling
-  those for Windows isn't set up yet, so there's no Windows standalone
-  `.exe` for now (VST3/CLAP/LV2 inside a DAW cover the overwhelming
-  majority of Windows use anyway).
+- The Windows standalone app builds and ships now, but uses the system
+  default input/output devices; unlike the Linux standalone it has no
+  device picker yet. Change the defaults in Windows Sound settings and
+  restart the app in the meantime.
+- The macOS build isn't code-signed or notarized (that needs a paid
+  Apple Developer account this project doesn't have) - see
+  [Download](#download) above for the Gatekeeper workaround this makes
+  necessary on first launch, and
+  [docs/MACOS-SIGNING.md](docs/MACOS-SIGNING.md) for the exact runbook
+  that closes this once the account exists.
 - CI ([GitHub Actions](.github/workflows/linux-build.yml)) builds and
   packages the Linux tarball on every push/PR/tag using the same
   portable Docker build described above, and on a `v*` tag push
   publishes it as a GitHub Release automatically - pushing a tag is
   the whole Linux release process now, no local Docker run or manual
-  upload needed. A separate workflow
+  upload needed. The same job runs `pluginval` (VST3) and `lv2lint`
+  (LV2) against the built binaries, so a plugin that can't be loaded or
+  a broken LV2 manifest fails CI instead of shipping. A separate workflow
   ([`windows-build.yml`](.github/workflows/windows-build.yml))
   cross-compiles the Windows installer the same way
-  (`installer/windows/build.sh`) and attaches
-  `AmpForge-<version>-Setup.exe` to that same release. A third workflow
+  (`installer/windows/build.sh`), smoke-tests the standalone app under
+  Wine, and attaches `AmpForge-<version>-Setup.exe` to that same release.
+  A third workflow
   ([`macos-build.yml`](.github/workflows/macos-build.yml)) builds
   natively on a macOS runner (`installer/macos/build.sh` - no
-  cross-compile needed there, unlike Windows) and attaches
-  `AmpForge-<version>-macos.zip` the same way, so pushing a tag now
-  publishes all three platforms with no manual packaging step on any of
-  them.
-- The macOS build isn't code-signed or notarized (that needs a paid
-  Apple Developer account this project doesn't have) - see
-  [Download](#download) above for the Gatekeeper workaround this makes
-  necessary on first launch.
+  cross-compile needed there, unlike Windows), runs `pluginval` against
+  the VST3, and attaches `AmpForge-<version>-macos.zip` the same way, so
+  pushing a tag now publishes all three platforms with no manual
+  packaging step on any of them. Each asset is published with a matching
+  `<asset>.sha256` checksum, which the standalone update checker uses to
+  verify a one-click Linux update.
 
 ## Contributing
 
@@ -574,6 +655,13 @@ Issues and pull requests are welcome. The codebase is organized as:
 - `plugins/04-chain/` — the actual plugin: DSP (`ChainPlugin.cpp`), UI
   (`ChainUI.cpp`), and the shared parameter/preset definitions used by
   both.
+
+Changes that touch presets, parameters, or host session state must keep the
+rules in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) (append-only
+parameters, versioned preset files, stable state keys and plugin IDs).
+Release manifests for the AUR, Homebrew and winget channels live in
+[packaging/](packaging/README.md); they pin an exact version and checksum
+and are updated by hand after a release.
 
 ## License
 

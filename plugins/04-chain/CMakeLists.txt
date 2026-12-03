@@ -4,9 +4,32 @@ dpf_add_plugin(ampforge_main
   FILES_DSP
     ChainPlugin.cpp
   FILES_UI
-    ChainUI.cpp)
+    ChainUI.cpp
+    UpdateChecker.cpp
+    StandaloneAudioFallback.cpp)
 
 target_include_directories(ampforge_main PUBLIC "." "../../core")
+
+# The running app's version (shown in the update dialog and compared against
+# the latest GitHub release). Release CI passes the git tag through
+# AMPFORGE_VERSION so a tagged build reports exactly its tag; a plain local
+# build falls back to the default in the root CMakeLists.
+target_compile_definitions(ampforge_main-ui PRIVATE
+  AMPFORGE_VERSION="${AMPFORGE_VERSION}")
+
+# Standalone-only audio settings bridge. Compiling this into the jack target
+# (and nowhere else) is what lets the shared UI show a real Audio panel in
+# the standalone app while the VST3/LV2/CLAP builds keep the weak
+# "not available" fallbacks - see StandaloneAudio.hpp's comment.
+if(TARGET ampforge_main-jack)
+  target_sources(ampforge_main-jack PRIVATE StandaloneAudioHooks.cpp)
+  # The bridge dlopen()s libjack directly (see StandaloneAudioHooks.cpp)
+  # instead of using DPF's jackbridge, which would silently fall back to a
+  # second native audio stream when no JACK server is running.
+  if(UNIX AND NOT APPLE AND CMAKE_DL_LIBS)
+    target_link_libraries(ampforge_main-jack PRIVATE ${CMAKE_DL_LIBS})
+  endif()
+endif()
 
 # dpf_add_plugin() compiles FILES_DSP once into an ampforge_main-dsp target
 # that every format target (jack/lv2/vst3/clap) links against, so NAM only

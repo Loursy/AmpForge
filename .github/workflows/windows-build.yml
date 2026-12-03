@@ -1,13 +1,12 @@
 name: Windows build
 
-# Cross-compiles the Windows plugins (VST3/CLAP/LV2 - no standalone .exe,
-# see installer/windows/build.sh's comment on why) with mingw-w64 from a
-# Linux runner rather than building natively on a windows-latest one -
-# matches how this has always been built locally (cmake/toolchain-mingw64.cmake),
-# and needs no separately-maintained Windows image/toolchain. Runs
-# installer/windows/build.sh, so a build here reproduces exactly what a
-# dev machine produces, same relationship linux-build.yml has to
-# installer/linux/docker-build.sh.
+# Cross-compiles the Windows plugins (VST3/CLAP/LV2) and standalone app with
+# mingw-w64 from a Linux runner rather than building natively on a
+# windows-latest one - matches how this has always been built locally
+# (cmake/toolchain-mingw64.cmake), and needs no separately-maintained
+# Windows image/toolchain. Runs installer/windows/build.sh, so a build here
+# reproduces exactly what a dev machine produces, same relationship
+# linux-build.yml has to installer/linux/docker-build.sh.
 #
 # On a `v*` tag push, this uploads the built AmpForge-<version>-Setup.exe
 # as an asset onto the same GitHub Release that
@@ -62,6 +61,7 @@ jobs:
       - name: Build plugins and package the installer
         env:
           VERSION: ${{ steps.version.outputs.value }}
+          AMPFORGE_VERSION: ${{ steps.version.outputs.value }}
         # xvfb-run gives the mid-build Wine step (see above) a virtual
         # display - it attempts an OpenGL context as part of generating
         # LV2 metadata, and this runner has no real one.
@@ -75,10 +75,29 @@ jobs:
         # it's outside the xvfb-run above.
         run: ctest --test-dir build-windows --output-on-failure
 
+      - name: Smoke-test the standalone app (Wine)
+        # Launching it is a real gate the unit tests can't provide: it
+        # constructs the DPF UI and opens a WASAPI stream. The app has no
+        # "run for N seconds and exit" mode, so `timeout` killing it at 15s
+        # (exit 124) is the success case; any other exit code is a crash or
+        # a startup failure. Wine has no real audio devices here, which is
+        # fine - DPF keeps the UI running when the stream can't open.
+        run: |
+          set +e
+          xvfb-run -a timeout -k 5s 15s wine build-windows/bin/ampforge_main.exe
+          code=$?
+          set -e
+          if [[ $code -ne 124 && $code -ne 0 ]]; then
+            echo "standalone app exited with code $code" >&2
+            exit "$code"
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: ampforge-windows-setup
-          path: build-windows/AmpForge-*-Setup.exe
+          path: |
+            build-windows/AmpForge-*-Setup.exe
+            build-windows/AmpForge-*-Setup.exe.sha256
           if-no-files-found: error
 
       - name: Wait for the Linux release job to publish the GitHub Release
@@ -99,4 +118,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" build-windows/AmpForge-*-Setup.exe --clobber
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+            build-windows/AmpForge-*-Setup.exe \
+            build-windows/AmpForge-*-Setup.exe.sha256 \
+            --clobber

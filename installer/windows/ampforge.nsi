@@ -1,10 +1,13 @@
 ; AmpForge Windows installer.
 ;
-; Packages the VST3/CLAP/LV2 binaries produced by the mingw-w64 cross-compile
-; (see cmake/toolchain-mingw64.cmake) into a real, double-clickable
-; Setup.exe - installing each format into the same standard per-machine
-; locations a Windows DAW/host already scans, instead of a Windows user
-; having to manually copy plugin folders into Program Files themselves.
+; Packages the VST3/CLAP/LV2 binaries and the standalone app produced by the
+; mingw-w64 cross-compile (see cmake/toolchain-mingw64.cmake) into a real,
+; double-clickable Setup.exe - installing each plugin format into the same
+; standard per-machine locations a Windows DAW/host already scans, instead of
+; a Windows user having to manually copy plugin folders into Program Files
+; themselves. The standalone app is installed under the uninstaller's own
+; folder (with a Start Menu shortcut) since it has no format-specific scan
+; path of its own.
 ;
 ; Build (from the repo root, after the cross-compile build in
 ; build-windows/ already exists) - installer/windows/build.sh does both
@@ -25,7 +28,7 @@
 ; fallback below - same VERSION-env-var-with-a-fallback pattern
 ; installer/linux/package.sh uses.
 !ifndef PRODUCT_VERSION
-!define PRODUCT_VERSION "0.5.0"
+!define PRODUCT_VERSION "0.6.0"
 !endif
 !define PRODUCT_WEB_SITE "https://github.com/Loursy/AmpForge"
 !define BUILD_DIR "..\..\build-windows\bin"
@@ -74,6 +77,17 @@ Section "LV2 Plugin" SecLV2
   File /r "${BUILD_DIR}\ampforge_main.lv2\*"
 SectionEnd
 
+Section "Standalone App" SecStandalone
+  ; DPF's jack target is the standalone app on every platform; on Windows it
+  ; uses RtAudio's WASAPI backend (see DPF's jackbridge), so no extra audio
+  ; runtime needs installing. Renamed here because "ampforge_main.exe" is a
+  ; build-system name, not something a user should see in the Start Menu.
+  SetOutPath "$INSTDIR"
+  File "/oname=AmpForge.exe" "${BUILD_DIR}\ampforge_main.exe"
+  CreateDirectory "$SMPROGRAMS\AmpForge"
+  CreateShortCut "$SMPROGRAMS\AmpForge\AmpForge.lnk" "$INSTDIR\AmpForge.exe"
+SectionEnd
+
 Section -Uninstaller
   SetOutPath "$INSTDIR"
   ; DPF and what it bundles (pugl, NanoVG, a fallback font, CLAP/LV2
@@ -93,6 +107,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecVST3} "Installs the VST3 plugin to Program Files\Common Files\VST3 (Reaper, and most other VST3 hosts)."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCLAP} "Installs the CLAP plugin to Program Files\Common Files\CLAP (Reaper, Bitwig, and other CLAP hosts)."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecLV2} "Installs the LV2 plugin to Program Files\Common Files\LV2 (Carla and other LV2 hosts)."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecStandalone} "Installs the standalone app with a Start Menu shortcut. Uses your Windows default input/output devices (change them in Windows Sound settings, then restart AmpForge)."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function un.onInit
@@ -103,6 +118,9 @@ Section "Uninstall"
   RMDir /r "$COMMONFILES64\VST3\ampforge_main.vst3"
   Delete "$COMMONFILES64\CLAP\ampforge_main.clap"
   RMDir /r "$COMMONFILES64\LV2\ampforge_main.lv2"
+  Delete "$INSTDIR\AmpForge.exe"
+  Delete "$SMPROGRAMS\AmpForge\AmpForge.lnk"
+  RMDir "$SMPROGRAMS\AmpForge"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.md"
   RMDir "$INSTDIR"

@@ -11,16 +11,16 @@
 # <BUILD_DIR>/bin/ also has but which aren't the product).
 set -euo pipefail
 
-# Defaults to a hardcoded fallback (keep this in sync with
-# installer/linux/package.sh's and installer/windows/ampforge.nsi's own
-# VERSION/PRODUCT_VERSION by hand - there's no CMake project version yet)
-# but can be overridden, the same way BUILD_DIR above can:
-#   VERSION=0.5.0 installer/macos/package.sh
+# Defaults to a hardcoded fallback (keep this in sync with CMakeLists.txt's
+# AMPFORGE_VERSION, installer/linux/package.sh's VERSION and
+# installer/windows/ampforge.nsi's PRODUCT_VERSION by hand) but can be
+# overridden, the same way BUILD_DIR above can:
+#   VERSION=0.6.0 installer/macos/package.sh
 # CI (.github/workflows/macos-build.yml) does exactly this on a tag push,
 # deriving VERSION from the git tag itself - so a *released* zip's version
 # always matches its tag with no hand-editing here required, and this
 # hardcoded fallback only actually matters for an untagged local/CI build.
-VERSION="${VERSION:-0.5.0}"
+VERSION="${VERSION:-0.6.0}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="$REPO_ROOT/${BUILD_DIR:-build-macos}"
@@ -49,4 +49,11 @@ cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/THIRD-PARTY-NOTICES.md" "$STAGE_DIR/"
 (cd "$BUILD_DIR" && zip -r -q "${OUT_NAME}.zip" "$OUT_NAME")
 rm -rf "$STAGE_DIR"
 
+# Also emit <zip>.sha256 next to the archive. The standalone updater reads
+# this when the GitHub API response doesn't include an asset digest, and
+# manual downloads can be verified with `shasum -a 256 -c`. macOS ships
+# shasum (Perl) rather than sha256sum, so use it here.
+(cd "$BUILD_DIR" && shasum -a 256 "${OUT_NAME}.zip" > "${OUT_NAME}.zip.sha256")
+
 echo "Wrote ${BUILD_DIR#"$REPO_ROOT/"}/${OUT_NAME}.zip"
+echo "Wrote ${BUILD_DIR#"$REPO_ROOT/"}/${OUT_NAME}.zip.sha256"

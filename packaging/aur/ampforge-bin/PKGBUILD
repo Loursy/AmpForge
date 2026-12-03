@@ -1,0 +1,45 @@
+# Maintainer: AmpForge <https://github.com/Loursy/AmpForge>
+#
+# Binary package: installs the prebuilt release tarball instead of building
+# from source. A source build is not an option for the AUR - build() is not
+# allowed network access, and CMake's FetchContent would download DPF and
+# NeuralAmpModelerCore mid-build. The release tarball is linked against the
+# project's pinned glibc 2.35 baseline (installer/linux/Dockerfile), so it
+# runs on every currently supported Arch install.
+#
+# Before pushing a new version, replace sha256sums' SKIP with the digest
+# from the release's AmpForge-<version>-linux-x86_64.tar.gz.sha256 (or run
+# `updpkgsums` against the downloaded tarball).
+pkgname=ampforge-bin
+pkgver=0.6.0
+pkgrel=1
+pkgdesc="Guitar amp simulator plugin and standalone app (VST3, CLAP, LV2)"
+arch=('x86_64')
+url="https://github.com/Loursy/AmpForge"
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'libx11' 'libxext' 'libxcursor' 'libxrandr' 'mesa')
+provides=('ampforge')
+conflicts=('ampforge' 'ampforge-git')
+options=('!strip' '!debug')
+source=("${url}/releases/download/v${pkgver}/AmpForge-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    local src="AmpForge-${pkgver}-linux-x86_64"
+
+    install -Dm755 "${src}/bin/ampforge_main" "${pkgdir}/usr/bin/ampforge"
+
+    install -d "${pkgdir}/usr/lib/vst3"
+    cp -r "${src}/bin/ampforge_main.vst3" "${pkgdir}/usr/lib/vst3/"
+
+    install -d "${pkgdir}/usr/lib/clap"
+    cp -r "${src}/bin/ampforge_main.clap" "${pkgdir}/usr/lib/clap/"
+
+    install -d "${pkgdir}/usr/lib/lv2"
+    cp -r "${src}/bin/ampforge_main.lv2" "${pkgdir}/usr/lib/lv2/"
+
+    install -Dm644 "${src}/THIRD-PARTY-NOTICES.md" \
+        "${pkgdir}/usr/share/doc/${pkgname}/THIRD-PARTY-NOTICES.md"
+    install -Dm644 "${src}/LICENSE" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

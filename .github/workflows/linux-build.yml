@@ -62,21 +62,89 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build plugins (Docker, glibc 2.35 baseline)
-        run: installer/linux/docker-build.sh
-
       - name: Determine release version from the git tag
         id: version
         # Only set on an actual `v*` tag push - the package script's own
         # hardcoded fallback (installer/linux/package.sh) covers every
         # other trigger (plain push, PR, workflow_dispatch), where there's
-        # no tag to derive a version from.
+        # no tag to derive a version from. Runs before the build so the
+        # same version is stamped into the binary (AMPFORGE_VERSION) and
+        # into the tarball name.
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             echo "value=" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Build plugins (Docker, glibc 2.35 baseline)
+        env:
+          AMPFORGE_VERSION: ${{ steps.version.outputs.value }}
+        run: installer/linux/docker-build.sh
+
+      # Validation runs the built binaries, not just the compiler. Both
+      # tools load the plugin the same way a host would, which is exactly
+      # the class of failure unit tests can't catch: a missing symbol, a
+      # malformed LV2 manifest, or a binary/ttl mismatch. They're separate
+      # steps so a red LV2 check can't hide a red VST3 one.
+      #
+      # Everything here runs on the runner host against build-docker/bin
+      # (linked against glibc 2.35, so newer than that is fine) instead of
+      # inside the build image - the image stays a minimal, reproducible
+      # compiler, and these are test-only tools that don't belong in a
+      # release artifact's dependency list.
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config git unzip xvfb \
+            liblilv-dev lv2-dev libelf-dev
+          # Ubuntu doesn't package lv2lint, so build it from source. Pinned
+          # to a tag (not master) for the same reason pluginval is pinned:
+          # a new upstream release shouldn't turn an unchanged build red.
+          # elf-tests catches missing symbols/RPATH from the plugin .so;
+          # the X11 UI tests are left off since pluginval already covers
+          # host-facing behaviour and DPF's editor under Xvfb is flaky.
+          git clone --depth 1 --branch 0.16.2 https://github.com/sfztools/lv2lint.git
+          meson setup lv2lint-build lv2lint -Delf-tests=enabled
+          meson compile -C lv2lint-build
+
+      - name: Validate LV2 bundle (lv2lint)
+        run: |
+          # The URI is the permanent DISTRHO_PLUGIN_URI from
+          # DistrhoPluginInfo.h - changing it would look like a new plugin
+          # to every host, so this also documents that contract.
+          lv2lint-build/lv2lint -I "$PWD/build-docker/bin" \
+            https://github.com/Loursy/ampforge
+
+      - name: Validate VST3 (pluginval)
+        run: |
+          # Pinned, not `latest`: a new pluginval release adding stricter
+          # tests shouldn't turn an unchanged AmpForge build red. Bump this
+          # deliberately (and fix whatever it reports) instead.
+          curl -fsSL -o pluginval.zip \
+            https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          unzip -q pluginval.zip -d pluginval
+          chmod +x pluginval/pluginval
+          # Strictness 5 is pluginval's documented "lowest level for host
+          # compatibility" - enough to catch crashes, bad parameter/state
+          # handling and failed restore, without the slow parameter fuzz
+          # tests of higher levels. GUI tests are skipped because a DPF
+          # OpenGL editor under Xvfb is its own flaky thing; the UI's
+          # painting isn't what this gate is about. Xvfb is still used
+          # because the pluginval binary itself is a JUCE GUI app.
+          xvfb-run -a pluginval/pluginval \
+            --strictness-level 5 \
+            --skip-gui-tests \
+            --output-dir build-docker/pluginval \
+            build-docker/bin/ampforge_main.vst3
+
+      - name: Upload validator logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ampforge-validator-logs
+          path: build-docker/pluginval/
+          if-no-files-found: ignore
 
       - name: Package release tarball
         env:
@@ -86,7 +154,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ampforge-linux-x86_64
-          path: build-docker/AmpForge-*-linux-x86_64.tar.gz
+          path: |
+            build-docker/AmpForge-*-linux-x86_64.tar.gz
+            build-docker/AmpForge-*-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -96,5 +166,6 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" \
             build-docker/AmpForge-*-linux-x86_64.tar.gz \
+            build-docker/AmpForge-*-linux-x86_64.tar.gz.sha256 \
             --title "AmpForge $GITHUB_REF_NAME" \
             --generate-notes

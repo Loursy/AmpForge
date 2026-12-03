@@ -8,6 +8,10 @@
 # Output lands in build-docker/bin, the same layout a native `ninja` build
 # leaves in build/bin, so it can be packaged the same way:
 #   BUILD_DIR=build-docker installer/linux/package.sh
+#
+# AMPFORGE_VERSION can be set to stamp the build with a release version
+# (release CI derives it from the git tag); otherwise CMakeLists.txt's
+# default applies.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -24,4 +28,5 @@ docker run --rm \
     -u "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -e BUILD_DIR="${BUILD_DIR:-build-docker}" \
+    -e AMPFORGE_VERSION="${AMPFORGE_VERSION:-}" \
     "$IMAGE_TAG"

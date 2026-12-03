@@ -54,10 +54,39 @@ jobs:
           fi
 
       - name: Build plugins
+        env:
+          # Stamped into the app's update checker (and harmless for the
+          # plugin formats, which never check the network).
+          AMPFORGE_VERSION: ${{ steps.version.outputs.value }}
         run: installer/macos/build.sh
 
       - name: Run the DSP unit tests
         run: ctest --test-dir build-macos --output-on-failure
+
+      - name: Validate VST3 (pluginval)
+        # Same gate as linux-build.yml's: load the built bundle the way a
+        # host would. Strictness 5 catches crashes, bad parameter/state
+        # handling and failed restore without the slow fuzz levels; GUI
+        # tests are skipped because the editor's painting isn't what this
+        # checks. Pinned so a new upstream release can't redden an
+        # unchanged build.
+        run: |
+          curl -fsSL -o pluginval.zip \
+            https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          pluginval.app/Contents/MacOS/pluginval \
+            --strictness-level 5 \
+            --skip-gui-tests \
+            --output-dir build-macos/pluginval \
+            build-macos/bin/ampforge_main.vst3
+
+      - name: Upload validator logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ampforge-macos-validator-logs
+          path: build-macos/pluginval/
+          if-no-files-found: ignore
 
       - name: Package release zip
         env:
@@ -67,7 +96,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ampforge-macos
-          path: build-macos/AmpForge-*-macos.zip
+          path: |
+            build-macos/AmpForge-*-macos.zip
+            build-macos/AmpForge-*-macos.zip.sha256
           if-no-files-found: error
 
       - name: Wait for the Linux release job to publish the GitHub Release
@@ -88,4 +119,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" build-macos/AmpForge-*-macos.zip --clobber
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+            build-macos/AmpForge-*-macos.zip \
+            build-macos/AmpForge-*-macos.zip.sha256 \
+            --clobber

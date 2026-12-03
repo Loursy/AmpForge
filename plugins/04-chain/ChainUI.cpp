@@ -23,6 +23,9 @@
 #include "DistrhoUI.hpp"
 #include "ChainParameters.hpp"
 #include "ChainPresets.hpp"
+#include "StandaloneAudio.hpp"
+#include "UpdateChecker.hpp"
+#include "PresetFile.hpp"
 #include "AmpBlock.hpp"
 #include "AutotuneBlock.hpp"
 #include "Biquad.hpp"
@@ -38,13 +41,95 @@
 #include <map>
 #include <cctype>
 #include <cstring>
+#include <cstdint>
 
 START_NAMESPACE_DISTRHO
 
 using DGL_NAMESPACE::Color;
 using DGL_NAMESPACE::kKeyBackspace;
+using DGL_NAMESPACE::kKeyDelete;
+using DGL_NAMESPACE::kKeyEnd;
 using DGL_NAMESPACE::kKeyEnter;
 using DGL_NAMESPACE::kKeyEscape;
+using DGL_NAMESPACE::kKeyHome;
+using DGL_NAMESPACE::kKeyLeft;
+using DGL_NAMESPACE::kKeyRight;
+
+// --- Text-field helpers (preset name editor) -----------------------------
+// DPF's VST2/VST3 keyboard path fills CharacterInputEvent::character but
+// leaves CharacterInputEvent::string empty (only pugl, used by the
+// standalone app, fills the UTF-8 string). Older code appended ev.string
+// directly, which made the preset name box silently accept nothing at all
+// in VST hosts; these helpers let the UI recover the text from the Unicode
+// code point instead.
+static std::string utf8FromCodepoint(unsigned int cp)
+{
+    std::string out;
+    if (cp < 0x80)
+    {
+        out += static_cast<char>(cp);
+    }
+    else if (cp < 0x800)
+    {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    else if (cp < 0x10000)
+    {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    else if (cp < 0x110000)
+    {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return out;
+}
+
+// Move over whole UTF-8 code points, not bytes - otherwise Backspace/arrow
+// keys could split a Turkish/emoji character into invalid UTF-8.
+static std::size_t previousUtf8Boundary(const std::string& s, std::size_t index)
+{
+    if (index == 0 || s.empty())
+        return 0;
+    if (index > s.size())
+        index = s.size();
+
+    --index;
+    while (index > 0 && (static_cast<unsigned char>(s[index]) & 0xC0) == 0x80)
+        --index;
+    return index;
+}
+
+static std::size_t nextUtf8Boundary(const std::string& s, std::size_t index)
+{
+    if (index >= s.size())
+        return s.size();
+
+    ++index;
+    while (index < s.size() && (static_cast<unsigned char>(s[index]) & 0xC0) == 0x80)
+        ++index;
+    return index;
+}
+
+// Length of the longest prefix of `s` that fits in `maxBytes` without
+// cutting a multi-byte code point in half. The name field is capped at 40
+// bytes, so without this a Turkish/emoji character landing exactly on the
+// boundary would be stored as invalid UTF-8 and render as a broken glyph.
+static std::size_t utf8PrefixLength(const std::string& s, std::size_t maxBytes)
+{
+    if (s.size() <= maxBytes)
+        return s.size();
+
+    std::size_t cut = maxBytes;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80)
+        --cut;
+    return cut;
+}
 
 // --- Base style ---
 static const Color kColorBackground(16, 16, 20);
@@ -115,6 +200,51 @@ static constexpr float kDropdownAnimSpeed = 20.0f; // 1/s, exponential ease for 
 static constexpr float kAnimSnapEpsilon  = 0.001f;
 static constexpr float kDropdownRowH     = 28.0f;
 static constexpr float kDragThreshold    = 6.0f;
+
+// The standalone-only "Settings" button in the top bar (see
+// drawTopBar()) and the audio panel it opens.
+static constexpr float kAudioSettingsButtonW = 82.0f;
+static constexpr float kAudioSettingsButtonH = 26.0f;
+static constexpr float kAudioSettingsRefreshSec = 1.5f;
+static constexpr float kAudioSettingsBoxW = 500.0f;
+static constexpr float kAudioSettingsBoxH = 340.0f;
+static constexpr float kAudioSettingsRowH = 44.0f;
+static constexpr float kAudioSettingsRowsTop = 64.0f;
+
+// The standalone-only "Updates" button/dialog. It sits to the left of the
+// audio Settings button when both are visible; plugin builds show neither
+// (they update through an installer/package manager, never the network).
+static constexpr float kUpdateButtonW = 82.0f;
+static constexpr float kUpdateButtonH = 26.0f;
+static constexpr float kUpdateBoxW = 540.0f;
+static constexpr float kUpdateBoxH = 300.0f;
+static constexpr float kTopBarButtonsFromRight = 20.0f + 86.0f + 12.0f;
+
+// Sensible choices for the two stepper rows. Everything else is driven by
+// whatever the audio server actually reports, so an unusual current value
+// still shows up in the panel even if it isn't one of these.
+static constexpr int kAudioBufferSizes[] = { 32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048 };
+static constexpr int kAudioSampleRates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
+
+// Top-bar button geometry, shared by drawing and hit-testing so they can't
+// drift apart. The CPU meter occupies the 86px right before width-20.
+static void getUpdateButtonRect(float width, float& x, float& y)
+{
+    x = width - kTopBarButtonsFromRight - kUpdateButtonW;
+    y = (kTopBarHeight - kUpdateButtonH) * 0.5f;
+}
+
+static void getAudioSettingsButtonRect(float width, float& x, float& y,
+                                       bool updateButtonShown)
+{
+    const float right = width - kTopBarButtonsFromRight;
+    // When the Updates button is present, Settings moves left to make room
+    // (with an 8px gap); otherwise it keeps its original position.
+    x = updateButtonShown
+        ? right - kUpdateButtonW - 8.0f - kAudioSettingsButtonW
+        : right - kAudioSettingsButtonW;
+    y = (kTopBarHeight - kAudioSettingsButtonH) * 0.5f;
+}
 
 // Double-clicking a knob opens the same exact-value editor a click on its
 // value chip does (see startKnobEdit()) - issue #4. Measured with
@@ -518,11 +648,11 @@ static const float kBlankPresetValues[kParamCount] =
 };
 // clang-format on
 
-struct CustomPreset
-{
-    std::string name;
-    float values[kParamCount];
-};
+// Presets in memory use the same entry type as the on-disk format. The
+// format itself (versioned header, append-only values, CRLF handling,
+// newer-version handling) lives in PresetFile.hpp so the unit tests can
+// exercise it without DPF; docs/COMPATIBILITY.md explains the rules.
+using CustomPreset = AmpForgePresetFile::Entry<kParamCount>;
 
 class ChainUI : public UI
 {
@@ -543,6 +673,18 @@ public:
         loadCustomPresets();
         loadFactoryOverrides();
         loadHiddenFactoryPresets();
+        standaloneAudioAvailable = (ampforgeStandaloneAudioAvailable != nullptr) &&
+                                   ampforgeStandaloneAudioAvailable();
+        // Plugin builds never reach out to the network - only the standalone
+        // executable (whose strong ampforgeStandaloneApp() overrides the
+        // plugin fallback) checks for updates, and it does so once at start.
+        standaloneApp = (ampforgeStandaloneApp != nullptr) && ampforgeStandaloneApp();
+        if (standaloneApp)
+        {
+            updateChecker.check(AmpForgeUpdate::Checker::currentVersion());
+            updateInfo = updateChecker.info();
+            updateSeenRevision = updateInfo.revision;
+        }
     }
 
 protected:
@@ -578,6 +720,51 @@ protected:
         dt = std::max(0.0f, std::min(dt, 0.05f)); // clamp so a stall doesn't cause a jump
 
         bool anyChanged = false;
+
+        // Blink the preset-name caret independently of mouse/key traffic -
+        // uiIdle() is the only thing guaranteed to run while the dialog sits
+        // there untouched.
+        if (savingPreset)
+        {
+            presetNameCaretTimer += dt;
+            if (presetNameCaretTimer >= 0.5f)
+            {
+                presetNameCaretTimer = 0.0f;
+                presetNameCaretOn = !presetNameCaretOn;
+                anyChanged = true;
+            }
+        }
+
+        // Keep the standalone audio panel's device list live - hardware can
+        // be plugged in or renamed while the panel is open.
+        if (audioSettingsOpen && now >= audioSettingsNextRefresh)
+        {
+            refreshAudioSettings();
+            anyChanged = true;
+        }
+
+        // The update check and any auto-install run on worker threads, so
+        // uiIdle() polls their shared state instead of being woken by them.
+        // A revision bump is the only signal the UI needs; both are cheap
+        // mutex-protected struct copies.
+        if (standaloneApp)
+        {
+            const AmpForgeUpdate::UpdateInfo latestInfo = updateChecker.info();
+            if (latestInfo.revision != updateSeenRevision)
+            {
+                updateSeenRevision = latestInfo.revision;
+                updateInfo = latestInfo;
+                anyChanged = true;
+            }
+
+            const AmpForgeUpdate::InstallResult latestInstall = updateChecker.lastInstall();
+            if (latestInstall.revision != updateInstallSeenRevision)
+            {
+                updateInstallSeenRevision = latestInstall.revision;
+                updateInstall = latestInstall;
+                anyChanged = true;
+            }
+        }
 
         // Frame-rate independent easing: however often the host calls
         // uiIdle(), the animation converges at the same real-world speed.
@@ -673,6 +860,8 @@ protected:
         drawPaletteDragGhost();
         drawPresetDropdown();
         drawSaveModal(width, height);
+        drawAudioSettingsModal(width, height);
+        drawUpdateModal(width, height);
         drawTunerOverlay(width, height);
     }
 
@@ -686,8 +875,53 @@ protected:
             // onKeyboard's Backspace handling (it looked like Backspace did
             // nothing, since the control byte it had just added got popped
             // right back off). Only printable text belongs in the name.
-            if (ev.character >= 0x20 && ev.character != 0x7f && nameInputBuffer.size() < 40)
-                nameInputBuffer += ev.string;
+            //
+            // Some hosts only fill `string`, some only fill `character`
+            // (DPF's VST2/VST3 path leaves `string` empty while pugl, used
+            // by the standalone app, fills both), so accept whichever is
+            // present. Falling back to encoding the code point is what makes
+            // typing work in DAW hosts - appending an empty `string` was the
+            // old behavior and made the field look completely dead in VST3.
+            if (ev.string[0] != '\0' || (ev.character >= 0x20 && ev.character != 0x7f))
+            {
+                std::string text = (ev.string[0] != '\0') ? std::string(ev.string)
+                                                          : utf8FromCodepoint(ev.character);
+
+                // A few hosts pack control bytes into `string` too; strip
+                // only ASCII controls (UTF-8's multi-byte lead/continuation
+                // bytes are all >= 0x80, so this can't split a character).
+                text.erase(std::remove_if(text.begin(), text.end(),
+                                          [](unsigned char c) { return c < 0x20 || c == 0x7f; }),
+                           text.end());
+
+                if (!text.empty())
+                {
+                    if (presetNameSelectAll)
+                    {
+                        nameInputBuffer.clear();
+                        presetNameCaret = 0;
+                        presetNameSelectAll = false;
+                    }
+
+                    const std::size_t remaining = nameInputBuffer.size() < 40
+                                                ? 40 - nameInputBuffer.size() : 0;
+                    if (remaining > 0)
+                    {
+                        if (text.size() > remaining)
+                            text.resize(utf8PrefixLength(text, remaining));
+                        if (!text.empty())
+                        {
+                            if (presetNameCaret > nameInputBuffer.size())
+                                presetNameCaret = nameInputBuffer.size();
+                            nameInputBuffer.insert(presetNameCaret, text);
+                            presetNameCaret += text.size();
+                        }
+                    }
+
+                    presetNameCaretOn = true;
+                    presetNameCaretTimer = 0.0f;
+                }
+            }
             repaint();
             return true;
         }
@@ -755,6 +989,26 @@ protected:
             return true;
         }
 
+        if (updateDialogOpen)
+        {
+            if (ev.press && ev.key == kKeyEscape)
+            {
+                updateDialogOpen = false;
+                repaint();
+            }
+            return true;
+        }
+
+        if (audioSettingsOpen)
+        {
+            if (ev.press && ev.key == kKeyEscape)
+            {
+                audioSettingsOpen = false;
+                repaint();
+            }
+            return true;
+        }
+
         if (savingPreset)
         {
             if (!ev.press)
@@ -762,8 +1016,91 @@ protected:
 
             if (ev.key == kKeyBackspace)
             {
-                if (!nameInputBuffer.empty())
-                    nameInputBuffer.pop_back();
+                if (presetNameSelectAll)
+                {
+                    nameInputBuffer.clear();
+                    presetNameCaret = 0;
+                    presetNameSelectAll = false;
+                }
+                else if (presetNameCaret > 0)
+                {
+                    const std::size_t from = previousUtf8Boundary(nameInputBuffer, presetNameCaret);
+                    nameInputBuffer.erase(from, presetNameCaret - from);
+                    presetNameCaret = from;
+                }
+                presetNameCaretOn = true;
+                presetNameCaretTimer = 0.0f;
+                repaint();
+            }
+            else if (ev.key == kKeyDelete)
+            {
+                if (presetNameSelectAll)
+                {
+                    nameInputBuffer.clear();
+                    presetNameCaret = 0;
+                    presetNameSelectAll = false;
+                }
+                else if (presetNameCaret < nameInputBuffer.size())
+                {
+                    const std::size_t to = nextUtf8Boundary(nameInputBuffer, presetNameCaret);
+                    nameInputBuffer.erase(presetNameCaret, to - presetNameCaret);
+                }
+                presetNameCaretOn = true;
+                presetNameCaretTimer = 0.0f;
+                repaint();
+            }
+            else if (ev.key == kKeyLeft)
+            {
+                if (presetNameSelectAll)
+                {
+                    presetNameSelectAll = false;
+                    presetNameCaret = 0;
+                }
+                else
+                {
+                    presetNameCaret = previousUtf8Boundary(nameInputBuffer, presetNameCaret);
+                }
+                presetNameCaretOn = true;
+                presetNameCaretTimer = 0.0f;
+                repaint();
+            }
+            else if (ev.key == kKeyRight)
+            {
+                if (presetNameSelectAll)
+                {
+                    presetNameSelectAll = false;
+                    presetNameCaret = nameInputBuffer.size();
+                }
+                else
+                {
+                    presetNameCaret = nextUtf8Boundary(nameInputBuffer, presetNameCaret);
+                }
+                presetNameCaretOn = true;
+                presetNameCaretTimer = 0.0f;
+                repaint();
+            }
+            else if (ev.key == kKeyHome)
+            {
+                presetNameSelectAll = false;
+                presetNameCaret = 0;
+                presetNameCaretOn = true;
+                presetNameCaretTimer = 0.0f;
+                repaint();
+            }
+            else if (ev.key == kKeyEnd)
+            {
+                presetNameSelectAll = false;
+                presetNameCaret = nameInputBuffer.size();
+                presetNameCaretOn = true;
+                presetNameCaretTimer = 0.0f;
+                repaint();
+            }
+            else if ((ev.mod & kModifierControl) != 0 && (ev.key == 'a' || ev.key == 'A'))
+            {
+                presetNameSelectAll = !nameInputBuffer.empty();
+                presetNameCaret = nameInputBuffer.size();
+                presetNameCaretOn = true;
+                presetNameCaretTimer = 0.0f;
                 repaint();
             }
             else if (ev.key == kKeyEnter)
@@ -774,6 +1111,7 @@ protected:
             {
                 savingPreset = false;
                 nameInputBuffer.clear();
+                presetNameSelectAll = false;
                 repaint();
             }
             return true;
@@ -824,12 +1162,55 @@ protected:
             return true;
         }
 
+        // --- Update dialog: while open, it owns all mouse input ---
+        if (updateDialogOpen)
+        {
+            if (ev.press && ev.button == 1)
+                handleUpdateClick(mx, my);
+            return true;
+        }
+
+        // --- Audio settings panel: while open, it owns all mouse input ---
+        if (audioSettingsOpen)
+        {
+            if (ev.press && ev.button == 1)
+                handleAudioSettingsClick(mx, my);
+            return true;
+        }
+
         // --- Naming modal: while open, it owns all mouse input ---
         if (savingPreset)
         {
             if (ev.press && ev.button == 1)
                 handleModalClick(mx, my);
             return true;
+        }
+
+        // --- Standalone top-bar Updates button ---
+        if (standaloneApp && ev.press && ev.button == 1)
+        {
+            float updateX = 0.0f, updateY = 0.0f;
+            getUpdateButtonRect(static_cast<float>(getWidth()), updateX, updateY);
+            if (mx >= updateX && mx <= updateX + kUpdateButtonW &&
+                my >= updateY && my <= updateY + kUpdateButtonH)
+            {
+                openUpdateDialog();
+                return true;
+            }
+        }
+
+        // --- Standalone top-bar Settings button ---
+        if (standaloneAudioAvailable && ev.press && ev.button == 1)
+        {
+            float settingsX = 0.0f, settingsY = 0.0f;
+            getAudioSettingsButtonRect(static_cast<float>(getWidth()), settingsX, settingsY,
+                                       standaloneApp);
+            if (mx >= settingsX && mx <= settingsX + kAudioSettingsButtonW &&
+                my >= settingsY && my <= settingsY + kAudioSettingsButtonH)
+            {
+                openAudioSettings();
+                return true;
+            }
         }
 
         if (!ev.press || ev.button != 1)
@@ -1359,61 +1740,30 @@ private:
     // be a single exported preset or another copy of user_presets.txt
     // wholesale - both use this exact PRESET/name/values/ENDPRESET format,
     // so nothing distinguishes "our file" from "an imported file" here).
-    static void parsePresetsFromStream(std::istream& f, std::vector<CustomPreset>& out)
+    //
+    // sawNewerFormat, when provided, is set to true if the file's header
+    // names a format version newer than this build understands. The caller
+    // then marks its storage read-only rather than risk saving an older
+    // grammar back over the user's file.
+    static void parsePresetsFromStream(std::istream& f, std::vector<CustomPreset>& out,
+                                       bool* sawNewerFormat = nullptr)
     {
-        std::string line;
-        while (std::getline(f, line))
-        {
-            if (line != "PRESET")
-                continue;
-
-            CustomPreset p;
-            std::getline(f, p.name);
-
-            // Read until ENDPRESET rather than a fixed kParamCount lines,
-            // so a preset saved by an older build (before a new parameter
-            // was appended - new parameters always go at the end, never
-            // inserted, precisely to keep old preset files loadable) still
-            // parses instead of desyncing every preset that follows it in
-            // the file. Anything the old file didn't have falls back to
-            // the same defaults a blank preset uses.
-            //
-            // foundEnd distinguishes "older file, fewer values than
-            // kParamCount, terminated properly" (fine, fill the rest with
-            // defaults below) from "file truncated/corrupted mid-write,
-            // ENDPRESET never appears before EOF" (discard - otherwise a
-            // crash mid-save would leave a bogus empty/default preset
-            // permanently stuck in the list).
-            uint32_t i = 0;
-            bool foundEnd = false;
-            while (std::getline(f, line))
-            {
-                if (line == "ENDPRESET")
-                {
-                    foundEnd = true;
-                    break;
-                }
-                if (i < kParamCount)
-                    p.values[i] = std::strtof(line.c_str(), nullptr);
-                ++i;
-            }
-
-            if (foundEnd)
-            {
-                for (uint32_t j = i; j < kParamCount; ++j)
-                    p.values[j] = kBlankPresetValues[j];
-                out.push_back(p);
-            }
-        }
+        const AmpForgePresetFile::ParseResult result =
+            AmpForgePresetFile::parse(f, kBlankPresetValues, out);
+        if (sawNewerFormat != nullptr)
+            *sawNewerFormat = (result == AmpForgePresetFile::ParseResult::NewerFormat);
     }
 
     void loadCustomPresets()
     {
         customPresets.clear();
+        customPresetsReadOnly = false;
         std::ifstream f(getPresetsFilePath());
         if (!f.is_open())
             return;
-        parsePresetsFromStream(f, customPresets);
+        bool newerFormat = false;
+        parsePresetsFromStream(f, customPresets, &newerFormat);
+        customPresetsReadOnly = newerFormat;
     }
 
     // Where a "Export" writes a preset to - separate from the main
@@ -1456,14 +1806,12 @@ private:
             return;
         }
 
-        float values[kParamCount];
-        std::copy(paramValues, paramValues + kParamCount, values);
-        sanitizeOutputParams(values);
+        CustomPreset preset;
+        preset.name = activePresetName;
+        std::copy(paramValues, paramValues + kParamCount, preset.values);
+        sanitizeOutputParams(preset.values);
 
-        f << "PRESET\n" << activePresetName << "\n";
-        for (uint32_t i = 0; i < kParamCount; ++i)
-            f << paramToString(values[i]) << "\n";
-        f << "ENDPRESET\n";
+        AmpForgePresetFile::write(f, std::vector<CustomPreset>{preset});
 
         triggerSaveToast("Exported to " + path);
     }
@@ -1530,37 +1878,54 @@ private:
             return;
         }
 
-        saveCustomPresetsToFile();
+        const bool saved = saveCustomPresetsToFile();
 
-        std::string msg = (importedCount == 1)
-            ? ("Imported \"" + lastImportedName + "\"")
-            : ("Imported " + std::to_string(importedCount) + " presets");
-        if (skippedFactoryNames > 0)
-            msg += " (" + std::to_string(skippedFactoryNames) + " skipped: factory preset name)";
-        triggerSaveToast(msg);
+        if (saved)
+        {
+            std::string msg = (importedCount == 1)
+                ? ("Imported \"" + lastImportedName + "\"")
+                : ("Imported " + std::to_string(importedCount) + " presets");
+            if (skippedFactoryNames > 0)
+                msg += " (" + std::to_string(skippedFactoryNames) + " skipped: factory preset name)";
+            triggerSaveToast(msg);
+        }
         repaint();
     }
 
     // Shared by saveCustomPresetsToFile() and saveFactoryOverridesToFile()
     // below - both write the exact same PRESET/name/values/ENDPRESET format
     // to their own file, just from a different vector.
-    static void writePresetsToFile(const std::string& path, const std::vector<CustomPreset>& presets)
+    // Returns false when nothing reached the disk, so the caller can keep
+    // its "Saved"/"Deleted"/"Imported" toast from overwriting the specific
+    // reason this function already reported. That matters most in the
+    // read-only case below: claiming "Saved" after refusing to write would
+    // be actively misleading.
+    static bool writePresetsToFile(const std::string& path, const std::vector<CustomPreset>& presets)
     {
         std::ofstream f(path, std::ios::trunc);
         if (!f.is_open())
-            return;
-        for (const CustomPreset& p : presets)
-        {
-            f << "PRESET\n" << p.name << "\n";
-            for (uint32_t i = 0; i < kParamCount; ++i)
-                f << paramToString(p.values[i]) << "\n";
-            f << "ENDPRESET\n";
-        }
+            return false;
+        AmpForgePresetFile::write(f, presets);
+        f.flush();
+        return f.good();
     }
 
-    void saveCustomPresetsToFile() const
+    bool saveCustomPresetsToFile()
     {
-        writePresetsToFile(getPresetsFilePath(), customPresets);
+        // Never write over a file a newer build owns - see the format
+        // comment above. Saving stays in-memory only for this session and
+        // the toast explains why it didn't stick.
+        if (customPresetsReadOnly)
+        {
+            triggerSaveToast("Preset file was written by a newer AmpForge - not overwriting it");
+            return false;
+        }
+        if (!writePresetsToFile(getPresetsFilePath(), customPresets))
+        {
+            triggerSaveToast("Could not write the preset file");
+            return false;
+        }
+        return true;
     }
 
     // Where an edited factory preset's override values live - see
@@ -1579,15 +1944,28 @@ private:
     void loadFactoryOverrides()
     {
         factoryOverrides.clear();
+        factoryOverridesReadOnly = false;
         std::ifstream f(getFactoryOverridesFilePath());
         if (!f.is_open())
             return;
-        parsePresetsFromStream(f, factoryOverrides);
+        bool newerFormat = false;
+        parsePresetsFromStream(f, factoryOverrides, &newerFormat);
+        factoryOverridesReadOnly = newerFormat;
     }
 
-    void saveFactoryOverridesToFile() const
+    bool saveFactoryOverridesToFile()
     {
-        writePresetsToFile(getFactoryOverridesFilePath(), factoryOverrides);
+        if (factoryOverridesReadOnly)
+        {
+            triggerSaveToast("Factory overrides file was written by a newer AmpForge - not overwriting it");
+            return false;
+        }
+        if (!writePresetsToFile(getFactoryOverridesFilePath(), factoryOverrides))
+        {
+            triggerSaveToast("Could not write the factory overrides file");
+            return false;
+        }
+        return true;
     }
 
     // Where the names a user has "deleted" from the Factory section live -
@@ -1609,9 +1987,15 @@ private:
         if (!f.is_open())
             return;
         std::string line;
-        while (std::getline(f, line))
-            if (!line.empty())
+        while (AmpForgePresetFile::readLine(f, line))
+        {
+            // Deliberately still a bare name list (no format header): a
+            // header line here would be counted as a hidden preset by any
+            // build that predates it. Skip one anyway so a future version
+            // can add it without this build showing a bogus entry.
+            if (!line.empty() && line.rfind(AmpForgePresetFile::kHeader, 0) != 0)
                 hiddenFactoryPresets.push_back(line);
+        }
     }
 
     void saveHiddenFactoryPresetsToFile() const
@@ -1666,13 +2050,6 @@ private:
             if (!isFactoryPresetHidden(kPresets[i].name))
                 out.push_back(i);
         return out;
-    }
-
-    static std::string paramToString(float v)
-    {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.6f", v);
-        return buf;
     }
 
     // True if the currently active preset is a saved custom preset (as
@@ -1746,8 +2123,8 @@ private:
             {
                 for (uint32_t i = 0; i < kParamCount; ++i)
                     existing.values[i] = paramValues[i];
-                saveCustomPresetsToFile();
-                triggerSaveToast("Saved \"" + existing.name + "\"");
+                if (saveCustomPresetsToFile())
+                    triggerSaveToast("Saved \"" + existing.name + "\"");
                 return;
             }
         }
@@ -1760,6 +2137,10 @@ private:
 
         savingPreset = true;
         nameInputBuffer = (activePresetName == "Untitled") ? std::string() : activePresetName;
+        presetNameCaret = nameInputBuffer.size();
+        presetNameSelectAll = !nameInputBuffer.empty();
+        presetNameCaretOn = true;
+        presetNameCaretTimer = 0.0f;
     }
 
     // Writes paramValues as a same-named override for factory preset `name`
@@ -1774,8 +2155,8 @@ private:
                 for (uint32_t i = 0; i < kParamCount; ++i)
                     existing.values[i] = paramValues[i];
                 sanitizeOutputParams(existing.values);
-                saveFactoryOverridesToFile();
-                triggerSaveToast("Saved changes to \"" + name + "\"");
+                if (saveFactoryOverridesToFile())
+                    triggerSaveToast("Saved changes to \"" + name + "\"");
                 return;
             }
         }
@@ -1786,8 +2167,8 @@ private:
             p.values[i] = paramValues[i];
         sanitizeOutputParams(p.values);
         factoryOverrides.push_back(p);
-        saveFactoryOverridesToFile();
-        triggerSaveToast("Saved changes to \"" + name + "\"");
+        if (saveFactoryOverridesToFile())
+            triggerSaveToast("Saved changes to \"" + name + "\"");
     }
 
     void deleteActiveCustomPreset()
@@ -1798,9 +2179,10 @@ private:
             {
                 const std::string deletedName = customPresets[i].name;
                 customPresets.erase(customPresets.begin() + static_cast<long>(i));
-                saveCustomPresetsToFile();
+                const bool saved = saveCustomPresetsToFile();
                 activePresetName = "Untitled";
-                triggerSaveToast("Deleted \"" + deletedName + "\"");
+                if (saved)
+                    triggerSaveToast("Deleted \"" + deletedName + "\"");
                 return;
             }
         }
@@ -1826,9 +2208,10 @@ private:
             if (factoryOverrides[i].name == name)
             {
                 factoryOverrides.erase(factoryOverrides.begin() + static_cast<long>(i));
-                saveFactoryOverridesToFile();
+                const bool saved = saveFactoryOverridesToFile();
                 activePresetName = "Untitled";
-                triggerSaveToast("Reverted \"" + name + "\" to its factory default");
+                if (saved)
+                    triggerSaveToast("Reverted \"" + name + "\" to its factory default");
                 return;
             }
         }
@@ -1867,12 +2250,14 @@ private:
                 for (uint32_t i = 0; i < kParamCount; ++i)
                     existing.values[i] = paramValues[i];
                 sanitizeOutputParams(existing.values);
-                saveCustomPresetsToFile();
+                const bool saved = saveCustomPresetsToFile();
 
                 activePresetName = existing.name;
                 savingPreset = false;
+                presetNameSelectAll = false;
                 nameInputBuffer.clear();
-                triggerSaveToast("Saved \"" + existing.name + "\"");
+                if (saved)
+                    triggerSaveToast("Saved \"" + existing.name + "\"");
                 return;
             }
         }
@@ -1894,12 +2279,14 @@ private:
             p.values[i] = paramValues[i];
         sanitizeOutputParams(p.values);
         customPresets.push_back(p);
-        saveCustomPresetsToFile();
+        const bool saved = saveCustomPresetsToFile();
 
         activePresetName = p.name;
         savingPreset = false;
+        presetNameSelectAll = false;
         nameInputBuffer.clear();
-        triggerSaveToast("Saved \"" + p.name + "\"");
+        if (saved)
+            triggerSaveToast("Saved \"" + p.name + "\"");
     }
 
     void applyValuesArray(const float* values)
@@ -2139,6 +2526,344 @@ private:
         return true; // inside the box, but on a header row / gap - consume
     }
 
+    // ---------------- Standalone audio settings ----------------
+
+    static std::string safeString(const char* s)
+    {
+        return (s != nullptr) ? std::string(s) : std::string();
+    }
+
+    void setAudioSettingsMessage(const std::string& text, bool isError)
+    {
+        audioSettingsMessage = text;
+        audioSettingsMessageIsError = isError;
+    }
+
+    // Re-reads everything the panel displays. Called when it first opens and
+    // periodically while it stays open, so ports that appear/disappear
+    // outside the app (a USB interface being plugged in, PipeWire renaming
+    // nodes, ...) show up without making the user close and reopen it.
+    void refreshAudioSettings()
+    {
+        if (!standaloneAudioAvailable)
+            return;
+
+        ampforgeStandaloneAudioRefresh();
+
+        audioInputOptions.clear();
+        audioInputOptions.emplace_back(); // index 0 = disconnected
+        const int inputCount = ampforgeStandaloneAudioGetInputPortCount();
+        for (int i = 0; i < inputCount; ++i)
+        {
+            const std::string name = safeString(ampforgeStandaloneAudioGetInputPortName(i));
+            if (!name.empty())
+                audioInputOptions.push_back(name);
+        }
+
+        audioOutputOptions.clear();
+        audioOutputOptions.emplace_back();
+        const int outputCount = ampforgeStandaloneAudioGetOutputPortCount();
+        for (int i = 0; i < outputCount; ++i)
+        {
+            const std::string name = safeString(ampforgeStandaloneAudioGetOutputPortName(i));
+            if (!name.empty())
+                audioOutputOptions.push_back(name);
+        }
+
+        auto findCurrent = [](const std::vector<std::string>& options, const std::string& current) -> int
+        {
+            for (size_t i = 0; i < options.size(); ++i)
+                if (options[i] == current)
+                    return static_cast<int>(i);
+            return -1;
+        };
+
+        const std::string currentInput = safeString(ampforgeStandaloneAudioGetInputPort());
+        audioInputIndex = findCurrent(audioInputOptions, currentInput);
+        if (audioInputIndex < 0)
+        {
+            if (!currentInput.empty())
+            {
+                audioInputOptions.push_back(currentInput);
+                audioInputIndex = static_cast<int>(audioInputOptions.size()) - 1;
+            }
+            else
+            {
+                audioInputIndex = 0;
+            }
+        }
+
+        const std::string currentOutput = safeString(ampforgeStandaloneAudioGetOutputPort());
+        audioOutputIndex = findCurrent(audioOutputOptions, currentOutput);
+        if (audioOutputIndex < 0)
+        {
+            if (!currentOutput.empty())
+            {
+                audioOutputOptions.push_back(currentOutput);
+                audioOutputIndex = static_cast<int>(audioOutputOptions.size()) - 1;
+            }
+            else
+            {
+                audioOutputIndex = 0;
+            }
+        }
+
+        audioSettingsNextRefresh = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(static_cast<int>(kAudioSettingsRefreshSec * 1000.0f));
+    }
+
+    void openAudioSettings()
+    {
+        audioSettingsOpen = true;
+        setAudioSettingsMessage(std::string(), false);
+        refreshAudioSettings();
+        repaint();
+    }
+
+    void cycleAudioBufferSize(int direction)
+    {
+        const int current = ampforgeStandaloneAudioGetBufferSize();
+        const int count = static_cast<int>(sizeof(kAudioBufferSizes) / sizeof(kAudioBufferSizes[0]));
+
+        int index = -1;
+        for (int i = 0; i < count; ++i)
+            if (kAudioBufferSizes[i] == current)
+                index = i;
+
+        if (index < 0)
+        {
+            // Uncommon current value - land on the nearest entry in the
+            // requested direction instead of jumping to an arbitrary end.
+            index = (direction < 0) ? 0 : count - 1;
+            if (direction > 0)
+            {
+                for (int i = 0; i < count; ++i)
+                    if (kAudioBufferSizes[i] > current) { index = i; break; }
+            }
+            else
+            {
+                for (int i = count - 1; i >= 0; --i)
+                    if (kAudioBufferSizes[i] < current) { index = i; break; }
+            }
+        }
+        else
+        {
+            index = (index + direction + count) % count;
+        }
+
+        const int requested = kAudioBufferSizes[index];
+        if (ampforgeStandaloneAudioSetBufferSize(requested))
+            setAudioSettingsMessage("Requested buffer size: " + std::to_string(requested) + " samples", false);
+        else
+            setAudioSettingsMessage("Could not change buffer size - the audio server refused it.", true);
+
+        refreshAudioSettings();
+        repaint();
+    }
+
+    void cycleAudioSampleRate(int direction)
+    {
+        const int current = ampforgeStandaloneAudioGetSampleRate();
+        const int count = static_cast<int>(sizeof(kAudioSampleRates) / sizeof(kAudioSampleRates[0]));
+
+        int index = -1;
+        for (int i = 0; i < count; ++i)
+            if (kAudioSampleRates[i] == current)
+                index = i;
+
+        if (index < 0)
+        {
+            index = (direction < 0) ? 0 : count - 1;
+            if (direction > 0)
+            {
+                for (int i = 0; i < count; ++i)
+                    if (kAudioSampleRates[i] > current) { index = i; break; }
+            }
+            else
+            {
+                for (int i = count - 1; i >= 0; --i)
+                    if (kAudioSampleRates[i] < current) { index = i; break; }
+            }
+        }
+        else
+        {
+            index = (index + direction + count) % count;
+        }
+
+        const int requested = kAudioSampleRates[index];
+        if (ampforgeStandaloneAudioSetSampleRate(requested))
+            setAudioSettingsMessage("Requested " + std::to_string(requested) + " Hz from the audio server", false);
+        else
+            setAudioSettingsMessage("This audio server fixes its sample rate at startup - change it in qjackctl/PipeWire.", true);
+
+        refreshAudioSettings();
+        repaint();
+    }
+
+    void cycleAudioPort(bool input, int direction)
+    {
+        std::vector<std::string>& options = input ? audioInputOptions : audioOutputOptions;
+        int& index = input ? audioInputIndex : audioOutputIndex;
+
+        if (options.empty())
+        {
+            setAudioSettingsMessage(input ? "No input ports available." : "No output ports available.", true);
+            return;
+        }
+
+        const int count = static_cast<int>(options.size());
+        index = (index + direction + count) % count;
+        const std::string& selected = options[static_cast<size_t>(index)];
+
+        const bool ok = input
+            ? ampforgeStandaloneAudioSetInputPort(selected.empty() ? nullptr : selected.c_str())
+            : ampforgeStandaloneAudioSetOutputPort(selected.empty() ? nullptr : selected.c_str());
+
+        if (!ok)
+        {
+            setAudioSettingsMessage("Could not change that connection.", true);
+        }
+        else if (selected.empty())
+        {
+            setAudioSettingsMessage(input ? "Input disconnected" : "Output disconnected", false);
+        }
+        else
+        {
+            setAudioSettingsMessage((input ? "Input: " : "Output: ") + selected, false);
+        }
+
+        refreshAudioSettings();
+        repaint();
+    }
+
+    bool audioSettingsArrowHit(float mx, float my, float boxX, float boxY, int row,
+                               int& direction) const
+    {
+        const float rowY = boxY + kAudioSettingsRowsTop + row * kAudioSettingsRowH;
+        const float arrowW = 28.0f, arrowH = 26.0f;
+        const float rightX = boxX + kAudioSettingsBoxW - 20.0f - arrowW;
+        const float leftX = rightX - 6.0f - arrowW;
+        const float arrowY = rowY + (kAudioSettingsRowH - arrowH) * 0.5f;
+
+        if (my >= arrowY && my <= arrowY + arrowH)
+        {
+            if (mx >= leftX && mx <= leftX + arrowW) { direction = -1; return true; }
+            if (mx >= rightX && mx <= rightX + arrowW) { direction = 1; return true; }
+        }
+        return false;
+    }
+
+    void handleAudioSettingsClick(float mx, float my)
+    {
+        const float boxX = (static_cast<float>(getWidth()) - kAudioSettingsBoxW) * 0.5f;
+        const float boxY = (static_cast<float>(getHeight()) - kAudioSettingsBoxH) * 0.5f;
+
+        if (mx < boxX || mx > boxX + kAudioSettingsBoxW || my < boxY || my > boxY + kAudioSettingsBoxH)
+        {
+            audioSettingsOpen = false;
+            repaint();
+            return;
+        }
+
+        const float btnW = 100.0f, btnH = 34.0f;
+        const float closeX = boxX + kAudioSettingsBoxW - btnW - 18.0f;
+        const float closeY = boxY + kAudioSettingsBoxH - btnH - 18.0f;
+        if (mx >= closeX && mx <= closeX + btnW && my >= closeY && my <= closeY + btnH)
+        {
+            audioSettingsOpen = false;
+            repaint();
+            return;
+        }
+
+        int direction = 0;
+        if (audioSettingsArrowHit(mx, my, boxX, boxY, 0, direction))
+            cycleAudioSampleRate(direction);
+        else if (audioSettingsArrowHit(mx, my, boxX, boxY, 1, direction))
+            cycleAudioBufferSize(direction);
+        else if (audioSettingsArrowHit(mx, my, boxX, boxY, 2, direction))
+            cycleAudioPort(true, direction);
+        else if (audioSettingsArrowHit(mx, my, boxX, boxY, 3, direction))
+            cycleAudioPort(false, direction);
+    }
+
+    // ---------------- Standalone updater ----------------
+
+    void openUpdateDialog()
+    {
+        updateDialogOpen = true;
+        // Pull the newest snapshot immediately so the dialog never shows the
+        // values from a previous open for a frame.
+        updateInfo = updateChecker.info();
+        updateInstall = updateChecker.lastInstall();
+        updateSeenRevision = updateInfo.revision;
+        updateInstallSeenRevision = updateInstall.revision;
+        repaint();
+    }
+
+    void handleUpdateClick(float mx, float my)
+    {
+        const float boxX = (static_cast<float>(getWidth()) - kUpdateBoxW) * 0.5f;
+        const float boxY = (static_cast<float>(getHeight()) - kUpdateBoxH) * 0.5f;
+
+        // Clicking the dimmed backdrop closes it, like the audio panel.
+        if (mx < boxX || mx > boxX + kUpdateBoxW || my < boxY || my > boxY + kUpdateBoxH)
+        {
+            updateDialogOpen = false;
+            repaint();
+            return;
+        }
+
+        const float btnW = 120.0f, btnH = 34.0f, gap = 10.0f;
+        const float btnY = boxY + kUpdateBoxH - btnH - 18.0f;
+        const float closeX = boxX + kUpdateBoxW - btnW - 18.0f;
+        const float releaseX = closeX - gap - btnW;
+        const float installX = releaseX - gap - btnW;
+        const float checkX = boxX + 18.0f;
+        const float checkW = 120.0f;
+
+        auto hit = [mx, my, btnY, btnH](float x, float w) {
+            return mx >= x && mx <= x + w && my >= btnY && my <= btnY + btnH;
+        };
+
+        if (hit(closeX, btnW))
+        {
+            updateDialogOpen = false;
+            repaint();
+            return;
+        }
+
+        if (hit(releaseX, btnW) && !updateInfo.releaseUrl.empty())
+        {
+            AmpForgeUpdate::Checker::openReleasePage(updateInfo.releaseUrl);
+            return;
+        }
+
+        if (updateChecker.canAutoInstall(updateInfo) &&
+            updateInstall.status != AmpForgeUpdate::InstallStatus::Running &&
+            updateInstall.status != AmpForgeUpdate::InstallStatus::Done &&
+            hit(installX, btnW))
+        {
+            // startInstall() spawns the download/verify/replace worker and
+            // returns immediately; uiIdle() picks up its progress.
+            updateChecker.startInstall(updateInfo);
+            updateInstall = updateChecker.lastInstall();
+            updateInstallSeenRevision = updateInstall.revision;
+            repaint();
+            return;
+        }
+
+        if (hit(checkX, checkW))
+        {
+            if (updateInfo.status != AmpForgeUpdate::CheckStatus::Checking)
+            {
+                updateChecker.check(AmpForgeUpdate::Checker::currentVersion());
+                updateInfo = updateChecker.info();
+                updateSeenRevision = updateInfo.revision;
+            }
+            repaint();
+        }
+    }
+
     void handleModalClick(float mx, float my)
     {
         const float boxW = 360.0f, boxH = 150.0f;
@@ -2150,13 +2875,26 @@ private:
         const float cancelX = saveX - btnW - 12.0f;
         const float btnY = boxY + boxH - btnH - 18.0f;
 
-        if (mx >= saveX && mx <= saveX + btnW && my >= btnY && my <= btnY + btnH)
+        // Clicking the text field now really focuses it (and selects the
+        // pre-filled name) instead of the old behavior, where the whole
+        // modal treated the field as inert and only Save/Cancel reacted.
+        const float fieldX = boxX + 18.0f, fieldY = boxY + 48.0f;
+        const float fieldW = boxW - 36.0f, fieldH = 34.0f;
+        if (mx >= fieldX && mx <= fieldX + fieldW && my >= fieldY && my <= fieldY + fieldH)
+        {
+            presetNameSelectAll = !nameInputBuffer.empty();
+            presetNameCaret = nameInputBuffer.size();
+            presetNameCaretOn = true;
+            presetNameCaretTimer = 0.0f;
+        }
+        else if (mx >= saveX && mx <= saveX + btnW && my >= btnY && my <= btnY + btnH)
         {
             confirmSavePreset();
         }
         else if (mx >= cancelX && mx <= cancelX + btnW && my >= btnY && my <= btnY + btnH)
         {
             savingPreset = false;
+            presetNameSelectAll = false;
             nameInputBuffer.clear();
         }
         repaint();
@@ -2717,6 +3455,33 @@ private:
         text(logoX + logoSize + 12.0f, kTopBarHeight * 0.5f, "AmpForge", nullptr);
         textLetterSpacing(0.0f);
 
+        // Standalone only: the audio settings panel used to be invisible -
+        // the only way to change latency/device was to configure JACK /
+        // PipeWire by hand before launching. A plain "Settings" button in
+        // the same place every other app puts one fixes that discoverability
+        // problem without adding any UI to the plugin builds (where the
+        // host itself owns the audio device).
+        if (standaloneAudioAvailable)
+        {
+            float settingsX = 0.0f, settingsY = 0.0f;
+            getAudioSettingsButtonRect(width, settingsX, settingsY, standaloneApp);
+            drawButton(settingsX, settingsY, kAudioSettingsButtonW, kAudioSettingsButtonH,
+                       "Settings", audioSettingsOpen);
+        }
+
+        // Standalone only: package managers/installers handle plugin updates,
+        // but the portable standalone executable has no such channel. This
+        // button lights up (active style) as soon as a newer GitHub release
+        // is found, which is the whole "notification" part of the update
+        // model - it never changes any file by itself.
+        if (standaloneApp)
+        {
+            float updateX = 0.0f, updateY = 0.0f;
+            getUpdateButtonRect(width, updateX, updateY);
+            drawButton(updateX, updateY, kUpdateButtonW, kUpdateButtonH, "Updates",
+                       updateDialogOpen || updateInfo.status == AmpForgeUpdate::CheckStatus::Available);
+        }
+
         drawCpuMeter(width - 20.0f, kTopBarHeight * 0.5f, displayValues[kParamCpuLoad]);
     }
 
@@ -3054,22 +3819,67 @@ private:
         beginPath();
         roundedRect(fieldX, fieldY, fieldW, fieldH, 5.0f);
         strokeWidth(1.0f);
-        strokeColor(kColorButtonAccent.withAlpha(0.6f));
+        strokeColor(kColorButtonAccent.withAlpha(0.85f));
         stroke();
         closePath();
 
         fontSize(14.0f);
         textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+
+        const float textX = fieldX + 10.0f;
+        const float textY = fieldY + fieldH * 0.5f;
+        DGL_NAMESPACE::Rectangle<float> bounds;
+
         if (nameInputBuffer.empty())
         {
             fillColor(kColorTextMuted.withAlpha(0.7f));
-            text(fieldX + 10.0f, fieldY + fieldH * 0.5f, "e.g. My Custom Tone|", nullptr);
+            text(textX, textY, "e.g. My Custom Tone", nullptr);
+
+            // Nothing to select yet, so just show the blinking caret at the
+            // start of the field - it's what makes the box read as focused.
+            if (presetNameCaretOn)
+            {
+                beginPath();
+                rect(textX, fieldY + 8.0f, 1.5f, fieldH - 16.0f);
+                fillColor(kColorButtonAccent);
+                fill();
+                closePath();
+            }
         }
         else
         {
-            const std::string displayText = nameInputBuffer + "|";
+            // Select-all paints the pre-filled name the same way a native
+            // text box does, so the first keystroke visibly replaces it.
+            if (presetNameSelectAll)
+            {
+                const float fullWidth = textBounds(0.0f, 0.0f, nameInputBuffer.c_str(), nullptr, bounds);
+                beginPath();
+                rect(textX - 1.5f, fieldY + 7.0f, fullWidth + 3.0f, fieldH - 14.0f);
+                fillColor(kColorButtonAccent.withAlpha(0.28f));
+                fill();
+                closePath();
+            }
+
             fillColor(kColorTextPrimary);
-            text(fieldX + 10.0f, fieldY + fieldH * 0.5f, displayText.c_str(), nullptr);
+            text(textX, textY, nameInputBuffer.c_str(), nullptr);
+
+            if (!presetNameSelectAll && presetNameCaretOn)
+            {
+                // Measure only the text before the caret so the cursor sits
+                // in the right place instead of always at the end.
+                float caretOffset = 0.0f;
+                if (presetNameCaret > 0)
+                {
+                    const std::string prefix = nameInputBuffer.substr(0, presetNameCaret);
+                    caretOffset = textBounds(0.0f, 0.0f, prefix.c_str(), nullptr, bounds);
+                }
+
+                beginPath();
+                rect(textX + caretOffset, fieldY + 8.0f, 1.5f, fieldH - 16.0f);
+                fillColor(kColorButtonAccent);
+                fill();
+                closePath();
+            }
         }
 
         const float btnW = 100.0f, btnH = 34.0f;
@@ -3079,6 +3889,317 @@ private:
 
         drawButton(cancelX, btnY, btnW, btnH, "Cancel", false);
         drawButton(saveX, btnY, btnW, btnH, "Save", true);
+    }
+
+    // Standalone-only audio panel opened by the top-bar Settings button. A
+    // plain modal (rather than a docked sidebar) keeps every control in one
+    // place and leaves the plugin UI byte-for-byte unchanged, since plugin
+    // builds never set standaloneAudioAvailable.
+    void drawAudioSettingsModal(float width, float height)
+    {
+        if (!audioSettingsOpen)
+            return;
+
+        beginPath();
+        rect(0.0f, 0.0f, width, height);
+        fillColor(kColorModalOverlay.withAlpha(0.6f));
+        fill();
+        closePath();
+
+        const float boxX = (width - kAudioSettingsBoxW) * 0.5f;
+        const float boxY = (height - kAudioSettingsBoxH) * 0.5f;
+
+        beginPath();
+        rect(boxX - 30.0f, boxY - 20.0f, kAudioSettingsBoxW + 60.0f, kAudioSettingsBoxH + 60.0f);
+        fillPaint(boxGradient(boxX, boxY + 6.0f, kAudioSettingsBoxW, kAudioSettingsBoxH, 10.0f, 22.0f,
+                              Color(0, 0, 0, 0.6f), Color(0, 0, 0, 0.0f)));
+        fill();
+        closePath();
+
+        beginPath();
+        roundedRect(boxX, boxY, kAudioSettingsBoxW, kAudioSettingsBoxH, 10.0f);
+        fillPaint(linearGradient(boxX, boxY, boxX, boxY + kAudioSettingsBoxH, Color(38, 38, 46), kColorModalBox));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(boxX, boxY, kAudioSettingsBoxW, kAudioSettingsBoxH, 10.0f);
+        strokeWidth(1.0f);
+        strokeColor(Color(255, 255, 255, 0.08f));
+        stroke();
+        closePath();
+
+        fontSize(16.0f);
+        fillColor(kColorTextPrimary);
+        textAlign(ALIGN_LEFT | ALIGN_TOP);
+        text(boxX + 20.0f, boxY + 16.0f, "Audio Settings", nullptr);
+
+        fontSize(10.5f);
+        fillColor(kColorTextMuted);
+        text(boxX + 20.0f, boxY + 41.0f,
+             "Standalone app - changes take effect immediately.", nullptr);
+
+        // Same geometry as audioSettingsArrowHit(), so what is drawn and
+        // what is clickable can never drift apart.
+        const float arrowW = 28.0f, arrowH = 26.0f;
+        const float rightArrowX = boxX + kAudioSettingsBoxW - 20.0f - arrowW;
+        const float leftArrowX = rightArrowX - 6.0f - arrowW;
+        const float valueRightX = leftArrowX - 14.0f;
+        const float valueMaxW = valueRightX - (boxX + 150.0f);
+
+        auto drawRow = [&](int row, const char* label, const std::string& value)
+        {
+            const float rowY = boxY + kAudioSettingsRowsTop + row * kAudioSettingsRowH;
+            const float centerY = rowY + kAudioSettingsRowH * 0.5f;
+
+            fontSize(13.0f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+            text(boxX + 20.0f, centerY, label, nullptr);
+
+            // Port names come straight from the audio server and can be
+            // longer than the panel, so shrink them rather than letting
+            // them run into the stepper arrows.
+            const std::string shown = truncateToFit(value, valueMaxW);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_RIGHT | ALIGN_MIDDLE);
+            text(valueRightX, centerY, shown.c_str(), nullptr);
+
+            const float arrowY = rowY + (kAudioSettingsRowH - arrowH) * 0.5f;
+            drawButton(leftArrowX, arrowY, arrowW, arrowH, "<", false);
+            drawButton(rightArrowX, arrowY, arrowW, arrowH, ">", false);
+
+            beginPath();
+            rect(boxX + 20.0f, rowY + kAudioSettingsRowH - 1.0f, kAudioSettingsBoxW - 40.0f, 1.0f);
+            fillColor(Color(255, 255, 255, 0.05f));
+            fill();
+            closePath();
+        };
+
+        const int sampleRate = ampforgeStandaloneAudioGetSampleRate();
+        const int bufferSize = ampforgeStandaloneAudioGetBufferSize();
+
+        char sampleRateText[64];
+        if (sampleRate > 0)
+            std::snprintf(sampleRateText, sizeof(sampleRateText), "%d Hz", sampleRate);
+        else
+            std::snprintf(sampleRateText, sizeof(sampleRateText), "Unknown");
+
+        char bufferText[96];
+        if (bufferSize > 0)
+        {
+            const double latencyMs = (sampleRate > 0)
+                ? (1000.0 * static_cast<double>(bufferSize) / static_cast<double>(sampleRate))
+                : 0.0;
+            std::snprintf(bufferText, sizeof(bufferText), "%d samples (%.1f ms)", bufferSize, latencyMs);
+        }
+        else
+        {
+            std::snprintf(bufferText, sizeof(bufferText), "Unknown");
+        }
+
+        auto portLabel = [](const std::vector<std::string>& options, int index) -> std::string
+        {
+            if (index >= 0 && index < static_cast<int>(options.size()) && !options[static_cast<size_t>(index)].empty())
+                return options[static_cast<size_t>(index)];
+            return "Not connected";
+        };
+
+        drawRow(0, "Sample Rate", sampleRateText);
+        drawRow(1, "Buffer Size", bufferText);
+        drawRow(2, "Input", portLabel(audioInputOptions, audioInputIndex));
+        drawRow(3, "Output", portLabel(audioOutputOptions, audioOutputIndex));
+
+        if (!audioSettingsMessage.empty())
+        {
+            fontSize(11.0f);
+            fillColor(audioSettingsMessageIsError ? kColorRemove : kColorTextMuted);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            const std::string message = truncateToFit(audioSettingsMessage, kAudioSettingsBoxW - 40.0f);
+            text(boxX + 20.0f, boxY + 248.0f, message.c_str(), nullptr);
+        }
+
+        fontSize(10.0f);
+        fillColor(kColorTextMuted.withAlpha(0.8f));
+        textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+        text(boxX + 20.0f, boxY + 305.0f,
+             "Lower buffer = lower latency, higher CPU load.", nullptr);
+
+        const float btnW = 100.0f, btnH = 34.0f;
+        const float closeX = boxX + kAudioSettingsBoxW - btnW - 18.0f;
+        const float closeY = boxY + kAudioSettingsBoxH - btnH - 18.0f;
+        drawButton(closeX, closeY, btnW, btnH, "Close", true);
+    }
+
+    // Standalone-only "Updates" dialog. This is the whole update experience:
+    // the app checks GitHub once at launch (and again on demand here), says
+    // what it found, and on Linux x86_64 - where the release asset and its
+    // SHA-256 can be verified - offers a one-click replacement of the
+    // standalone executable. Plugin builds never open it because
+    // standaloneApp stays false; plugin users update through the installer
+    // or their package manager instead.
+    void drawUpdateModal(float width, float height)
+    {
+        if (!updateDialogOpen)
+            return;
+
+        beginPath();
+        rect(0.0f, 0.0f, width, height);
+        fillColor(kColorModalOverlay.withAlpha(0.6f));
+        fill();
+        closePath();
+
+        const float boxX = (width - kUpdateBoxW) * 0.5f;
+        const float boxY = (height - kUpdateBoxH) * 0.5f;
+
+        beginPath();
+        rect(boxX - 30.0f, boxY - 20.0f, kUpdateBoxW + 60.0f, kUpdateBoxH + 60.0f);
+        fillPaint(boxGradient(boxX, boxY + 6.0f, kUpdateBoxW, kUpdateBoxH, 10.0f, 22.0f,
+                              Color(0, 0, 0, 0.6f), Color(0, 0, 0, 0.0f)));
+        fill();
+        closePath();
+
+        beginPath();
+        roundedRect(boxX, boxY, kUpdateBoxW, kUpdateBoxH, 10.0f);
+        fillPaint(linearGradient(boxX, boxY, boxX, boxY + kUpdateBoxH, Color(38, 38, 46), kColorModalBox));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(boxX, boxY, kUpdateBoxW, kUpdateBoxH, 10.0f);
+        strokeWidth(1.0f);
+        strokeColor(Color(255, 255, 255, 0.08f));
+        stroke();
+        closePath();
+
+        const std::string currentVersion = updateInfo.currentVersion.empty()
+            ? AmpForgeUpdate::Checker::currentVersion()
+            : updateInfo.currentVersion;
+
+        fontSize(16.0f);
+        fillColor(kColorTextPrimary);
+        textAlign(ALIGN_LEFT | ALIGN_TOP);
+        text(boxX + 20.0f, boxY + 16.0f, "Updates", nullptr);
+
+        fontSize(10.5f);
+        fillColor(kColorTextMuted);
+        textAlign(ALIGN_LEFT | ALIGN_TOP);
+        const std::string subtitle = "AmpForge " + currentVersion +
+                                     " - checked against GitHub Releases.";
+        text(boxX + 20.0f, boxY + 41.0f, truncateToFit(subtitle, kUpdateBoxW - 40.0f).c_str(), nullptr);
+
+        // The headline status uses the same colour language as the rest of
+        // the UI: red for failure, accent for "something to do", muted for
+        // everything else.
+        std::string headline;
+        std::string detail;
+        Color headlineColor = kColorTextPrimary;
+
+        switch (updateInfo.status)
+        {
+        case AmpForgeUpdate::CheckStatus::NotStarted:
+            headline = "Not checked yet.";
+            break;
+        case AmpForgeUpdate::CheckStatus::Checking:
+            headline = "Checking GitHub for updates...";
+            headlineColor = kColorTextMuted;
+            break;
+        case AmpForgeUpdate::CheckStatus::UpToDate:
+            headline = "You're running the latest version.";
+            headlineColor = kColorOn;
+            break;
+        case AmpForgeUpdate::CheckStatus::Available:
+            headline = "Version " + updateInfo.latestVersion + " is available.";
+            detail = "You have " + currentVersion + ".";
+            headlineColor = kColorButtonAccent;
+            break;
+        case AmpForgeUpdate::CheckStatus::Error:
+            headline = updateInfo.message.empty()
+                ? "Could not check for updates."
+                : updateInfo.message;
+            headlineColor = kColorRemove;
+            break;
+        }
+
+        fontSize(13.0f);
+        fillColor(headlineColor);
+        textAlign(ALIGN_LEFT | ALIGN_TOP);
+        text(boxX + 20.0f, boxY + 82.0f,
+             truncateToFit(headline, kUpdateBoxW - 40.0f).c_str(), nullptr);
+
+        if (!detail.empty())
+        {
+            fontSize(11.0f);
+            fillColor(kColorTextMuted);
+            text(boxX + 20.0f, boxY + 106.0f, detail.c_str(), nullptr);
+        }
+
+        // Auto-install progress/result (Linux only). Shown in the same spot
+        // whether it succeeded or failed so the dialog never jumps around.
+        if (updateInstall.status != AmpForgeUpdate::InstallStatus::Idle)
+        {
+            Color installColor = kColorTextMuted;
+            if (updateInstall.status == AmpForgeUpdate::InstallStatus::Done)
+                installColor = kColorOn;
+            else if (updateInstall.status == AmpForgeUpdate::InstallStatus::Error)
+                installColor = kColorRemove;
+            else if (updateInstall.status == AmpForgeUpdate::InstallStatus::Running)
+                installColor = kColorButtonAccent;
+
+            fontSize(11.0f);
+            fillColor(installColor);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            text(boxX + 20.0f, boxY + 134.0f,
+                 truncateToFit(updateInstall.message, kUpdateBoxW - 40.0f).c_str(), nullptr);
+        }
+
+        // A short explanation of what the buttons below will actually do.
+        // This is deliberately explicit: silently replacing a binary is
+        // exactly the behaviour this update model avoids everywhere except
+        // this opt-in Linux standalone path.
+        std::string note;
+        if (updateInfo.status == AmpForgeUpdate::CheckStatus::Available &&
+            updateChecker.canAutoInstall(updateInfo))
+        {
+            note = "Install downloads the release, verifies its SHA-256, and replaces this executable.";
+        }
+        else if (updateInfo.status == AmpForgeUpdate::CheckStatus::Available)
+        {
+            note = "Use the release page to download the new version for your platform.";
+        }
+        else
+        {
+            note = "Plugins update through the installer or a package manager.";
+        }
+
+        fontSize(10.5f);
+        fillColor(kColorTextMuted.withAlpha(0.85f));
+        textAlign(ALIGN_LEFT | ALIGN_TOP);
+        text(boxX + 20.0f, boxY + 176.0f,
+             truncateToFit(note, kUpdateBoxW - 40.0f).c_str(), nullptr);
+
+        // Same geometry as handleUpdateClick() so drawing and hit-testing
+        // stay in lockstep (only the buttons that are actually live are
+        // drawn, and the hit-test applies the same conditions).
+        const float btnW = 120.0f, btnH = 34.0f, gap = 10.0f;
+        const float btnY = boxY + kUpdateBoxH - btnH - 18.0f;
+        const float closeX = boxX + kUpdateBoxW - btnW - 18.0f;
+        const float releaseX = closeX - gap - btnW;
+        const float installX = releaseX - gap - btnW;
+        const float checkX = boxX + 18.0f;
+        const float checkW = 120.0f;
+
+        drawButton(checkX, btnY, checkW, btnH, "Check again", false);
+
+        if (!updateInfo.releaseUrl.empty())
+            drawButton(releaseX, btnY, btnW, btnH, "Release page", false);
+
+        if (updateChecker.canAutoInstall(updateInfo) &&
+            updateInstall.status != AmpForgeUpdate::InstallStatus::Running &&
+            updateInstall.status != AmpForgeUpdate::InstallStatus::Done)
+        {
+            drawButton(installX, btnY, btnW, btnH, "Install update", true);
+        }
+
+        drawButton(closeX, btnY, btnW, btnH, "Close", true);
     }
 
     // Full-screen overlay shown while the Tuner is engaged (kParamTunerOn) -
@@ -5091,11 +6212,51 @@ private:
 
     bool savingPreset = false;
     std::string nameInputBuffer;
+    // Click-to-focus/select-all text editing state for the name field. The
+    // field is always focused while the modal is open (there's nothing else
+    // to focus), but keeping the caret and selection explicit is what makes
+    // it feel like a real text box instead of a static label.
+    bool presetNameSelectAll = false;
+    std::size_t presetNameCaret = 0;
+    float presetNameCaretTimer = 0.0f;
+    bool presetNameCaretOn = true;
+
+    // Standalone-only audio panel (see StandaloneAudio.hpp). The button is
+    // hidden entirely in plugin builds, where the weak fallbacks report
+    // unavailable.
+    bool standaloneAudioAvailable = false;
+    bool audioSettingsOpen = false;
+    std::vector<std::string> audioInputOptions;
+    std::vector<std::string> audioOutputOptions;
+    int audioInputIndex = 0;
+    int audioOutputIndex = 0;
+    std::string audioSettingsMessage;
+    bool audioSettingsMessageIsError = false;
+    std::chrono::steady_clock::time_point audioSettingsNextRefresh{};
+
+    // Standalone-only update checker (see UpdateChecker.hpp). `standaloneApp`
+    // gates both the network check and the top-bar button, so plugin builds
+    // behave exactly as before. The Checker owns its worker threads; the UI
+    // only ever reads copies of its state in uiIdle() and the modal.
+    bool standaloneApp = false;
+    AmpForgeUpdate::Checker updateChecker;
+    AmpForgeUpdate::UpdateInfo updateInfo;
+    AmpForgeUpdate::InstallResult updateInstall;
+    std::uint64_t updateSeenRevision = 0;
+    std::uint64_t updateInstallSeenRevision = 0;
+    bool updateDialogOpen = false;
 
     float saveToastAlpha = 0.0f;
     std::string saveToastText;
 
     std::vector<CustomPreset> customPresets;
+    // Set when user_presets.txt / factory_overrides.txt names a format
+    // version this build doesn't understand (see the format comment near
+    // CustomPreset). That file is then left completely untouched: loading
+    // still produces an in-memory list for this session, but save calls
+    // refuse to overwrite it so a newer build's data can't be downgraded.
+    bool customPresetsReadOnly = false;
+    bool factoryOverridesReadOnly = false;
 
     // Lets a factory preset (kPresets, compiled-in and otherwise read-only)
     // be "edited" and "deleted" from this UI without touching the binary:
