@@ -2085,7 +2085,16 @@ private:
     // host contract says only the plugin itself writes).
     static bool isOutputOnlyParameter(uint32_t index)
     {
-        return index == kParamInputLevel || index == kParamCpuLoad || index == kParamTunerFrequency;
+        // Keep this in sync with every kParameterIsOutput hint in
+        // ChainPlugin.cpp. Buffer Size and Sample Rate belong here too:
+        // they are live readings of the audio stream, not settings. Leaving
+        // them out used to make Load/New zero the sidebar's Buffer Size
+        // readout (it has no getSampleRate() fallback like the sample rate
+        // does) and let exported presets carry a stale sample rate that
+        // overrode the real one in the UI.
+        return index == kParamInputLevel || index == kParamCpuLoad ||
+               index == kParamTunerFrequency || index == kParamBufferSize ||
+               index == kParamSampleRate;
     }
 
     // Zeroes the output-only slots in a kParamCount-sized values array

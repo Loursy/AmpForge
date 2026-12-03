@@ -49,9 +49,11 @@ Rules:
    `ENDPRESET`, so old files with fewer values fill the missing trailing
    slots from `kBlankPresetValues`, and new files with extra values are
    still readable by older builds (which ignore the extras).
-4. **Keep output-only parameters zeroed.** Input level, CPU load, and tuner
-   frequency are live readings, not settings; they are excluded from
-   save/export and from preset application.
+4. **Keep output-only parameters zeroed.** Input level, CPU load, tuner
+   frequency, buffer size, and sample rate are live readings of the host's
+   audio stream, not settings; they are excluded from save/export and from
+   preset application so loading a preset can never freeze or override the
+   real values shown in the UI.
 
 ## Preset files
 
