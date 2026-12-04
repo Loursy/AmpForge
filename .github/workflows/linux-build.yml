@@ -114,10 +114,27 @@ jobs:
           # holds manifest.ttl), not the parent bin/ directory that
           # contains every plugin: pointing it at bin/ makes lilv try to
           # open bin/manifest.ttl and fail before it ever sees the plugin.
+          #
+          # Two checks are narrowly exempted because they flag DPF itself,
+          # not this plugin, and would otherwise make every build red:
+          #   -s lv2_generate_ttl   DPF exports this build-time TTL helper
+          #                         alongside the real LV2 entry points.
+          #   -t 'Plugin Extension Data'
+          #                         DPF advertises the kxstudio programs
+          #                         extension (from DISTRHO_PLUGIN_WANT_PROGRAMS)
+          #                         for host preset browsing; lv2lint 0.16.2
+          #                         doesn't know that non-core extension and
+          #                         reports it as invalid. Keep the plugin
+          #                         programs support, skip just this test.
+          # Everything else stays enforced, so a genuinely broken bundle
+          # or missing symbol still fails the build.
+          #
           # The URI is the permanent DISTRHO_PLUGIN_URI from
           # DistrhoPluginInfo.h - changing it would look like a new plugin
           # to every host, so this also documents that contract.
           lv2lint-build/lv2lint -I "$PWD/build-docker/bin/ampforge_main.lv2" \
+            -s lv2_generate_ttl \
+            -t 'Plugin Extension Data' \
             https://github.com/Loursy/ampforge
 
       - name: Validate VST3 (pluginval)
