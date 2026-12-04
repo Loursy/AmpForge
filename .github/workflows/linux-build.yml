@@ -110,10 +110,14 @@ jobs:
 
       - name: Validate LV2 bundle (lv2lint)
         run: |
+          # lv2lint's -I takes the bundle directory itself (the one that
+          # holds manifest.ttl), not the parent bin/ directory that
+          # contains every plugin: pointing it at bin/ makes lilv try to
+          # open bin/manifest.ttl and fail before it ever sees the plugin.
           # The URI is the permanent DISTRHO_PLUGIN_URI from
           # DistrhoPluginInfo.h - changing it would look like a new plugin
           # to every host, so this also documents that contract.
-          lv2lint-build/lv2lint -I "$PWD/build-docker/bin" \
+          lv2lint-build/lv2lint -I "$PWD/build-docker/bin/ampforge_main.lv2" \
             https://github.com/Loursy/ampforge
 
       - name: Validate VST3 (pluginval)
