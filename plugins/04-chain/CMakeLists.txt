@@ -6,7 +6,8 @@ dpf_add_plugin(ampforge_main
   FILES_UI
     ChainUI.cpp
     UpdateChecker.cpp
-    StandaloneAudioFallback.cpp)
+    StandaloneAudioFallback.cpp
+    Tone3000.cpp)
 
 target_include_directories(ampforge_main PUBLIC "." "../../core")
 
@@ -15,7 +16,18 @@ target_include_directories(ampforge_main PUBLIC "." "../../core")
 # AMPFORGE_VERSION so a tagged build reports exactly its tag; a plain local
 # build falls back to the default in the root CMakeLists.
 target_compile_definitions(ampforge_main-ui PRIVATE
-  AMPFORGE_VERSION="${AMPFORGE_VERSION}")
+  AMPFORGE_VERSION="${AMPFORGE_VERSION}"
+  AMPFORGE_TONE3000_CLIENT_ID="${AMPFORGE_TONE3000_CLIENT_ID}")
+
+# Tone3000.cpp opens a one-shot loopback socket for the OAuth redirect. On
+# Windows that lives in winsock, which nothing else in the tree pulls in;
+# on macOS/Linux the socket calls are already in libc, so there is nothing
+# to add there. PUBLIC on the UI target is what carries the dependency to
+# every format's final binary (jack/vst3/clap/lv2 all link the UI static
+# library).
+if(WIN32)
+  target_link_libraries(ampforge_main-ui PUBLIC ws2_32)
+endif()
 
 # Standalone-only audio settings bridge. Compiling this into the jack target
 # (and nowhere else) is what lets the shared UI show a real Audio panel in

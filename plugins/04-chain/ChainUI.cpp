@@ -24,6 +24,7 @@
 #include "ChainParameters.hpp"
 #include "ChainPresets.hpp"
 #include "StandaloneAudio.hpp"
+#include "Tone3000.hpp"
 #include "UpdateChecker.hpp"
 #include "PresetFile.hpp"
 #include "AmpBlock.hpp"
@@ -219,6 +220,16 @@ static constexpr float kUpdateButtonH = 26.0f;
 static constexpr float kUpdateBoxW = 540.0f;
 static constexpr float kUpdateBoxH = 300.0f;
 static constexpr float kTopBarButtonsFromRight = 20.0f + 86.0f + 12.0f;
+
+// The TONE3000 dialog and the small "TONE3000" button that opens it from the
+// NAM and Cabinet cards (see drawTone3000CardButton()). The dialog is wider
+// than the update one because the Library tab is a two-pane list + details
+// view; the height leaves room for six model rows without scrolling.
+static constexpr float kTone3000BoxW = 640.0f;
+static constexpr float kTone3000BoxH = 470.0f;
+static constexpr float kTone3000CardButtonW = 118.0f;
+static constexpr float kTone3000RowH = 44.0f;
+static constexpr float kTone3000LibraryRefreshSec = 2.5f;
 
 // Sensible choices for the two stepper rows. Everything else is driven by
 // whatever the audio server actually reports, so an unusual current value
@@ -766,6 +777,85 @@ protected:
             }
         }
 
+        // TONE3000 flow: same revision-polling pattern as the update checker
+        // above. Polled unconditionally rather than only while the dialog is
+        // open or the worker's `running` flag is set: the worker publishes its
+        // final phase and clears `running` back to back, so a frame that lands
+        // just after that would miss the Done snapshot and a download the user
+        // closed the dialog on would never reach its slot. A snapshot is a
+        // mutex-protected struct copy, cheap enough to read every frame.
+        {
+            const AmpForgeTone3000::Snapshot latest = tone3000Client.snapshot();
+            if (latest.revision != tone3000SeenRevision)
+            {
+                tone3000SeenRevision = latest.revision;
+                tone3000State = latest;
+                anyChanged = true;
+
+                // Done means the file is on disk and validated. Hand it to
+                // the slot exactly once per saved path, through the same
+                // setState() the file picker uses, so the DSP side validates
+                // and loads it exactly as it would a manually chosen file
+                // (including keeping the previous model if the new one fails
+                // to parse - see ChainPlugin's kNamModelStateKey handling).
+                if (tone3000State.phase == AmpForgeTone3000::Phase::Done &&
+                    !tone3000State.savedPath.empty() &&
+                    tone3000State.savedPath != tone3000AppliedPath)
+                {
+                    tone3000AppliedPath = tone3000State.savedPath;
+                    setState(tone3000State.kind == AmpForgeTone3000::AssetKind::Nam
+                                 ? kNamModelStateKey
+                                 : kCabinetIRStateKey,
+                             tone3000State.savedPath.c_str());
+
+                    if (tone3000Tab == 1)
+                    {
+                        refreshTone3000Library();
+                        tone3000Selected = -1;
+                        // A filter left over from before the download could
+                        // hide the file that just landed; show everything.
+                        tone3000LibraryFilter = 0;
+                        for (std::size_t i = 0; i < tone3000Library.size(); ++i)
+                        {
+                            if (comparablePath(tone3000Library[i].path) ==
+                                comparablePath(tone3000State.savedPath))
+                                tone3000Selected = static_cast<int>(i);
+                        }
+                    }
+                }
+            }
+            else if (tone3000State.phase == AmpForgeTone3000::Phase::Downloading)
+            {
+                // Byte counts do not bump the revision (that would be dozens
+                // of snapshots a second); the watcher's counter is read here
+                // instead. The bar itself is time-based, so it always wants a
+                // new frame.
+                tone3000State.downloadedBytes = latest.downloadedBytes;
+                anyChanged = true;
+            }
+
+            // Spinners and the download bar are driven by wall-clock time,
+            // so keep frames coming while one of them is on screen.
+            const auto tonePhase = tone3000State.phase;
+            if (tone3000Open &&
+                (tonePhase == AmpForgeTone3000::Phase::Starting ||
+                 tonePhase == AmpForgeTone3000::Phase::LoadingTone ||
+                 tonePhase == AmpForgeTone3000::Phase::WaitingForBrowser ||
+                 tonePhase == AmpForgeTone3000::Phase::Downloading))
+                anyChanged = true;
+        }
+
+        // The Library tab reflects the folder, so re-scan it on a slow timer
+        // - files can appear there from a download that finished while the
+        // tab was closed, or because the user dropped a .nam in by hand.
+        if (tone3000Open && tone3000Tab == 1 && now >= tone3000NextLibraryScan)
+        {
+            refreshTone3000Library();
+            tone3000NextLibraryScan = now + std::chrono::milliseconds(
+                static_cast<int>(kTone3000LibraryRefreshSec * 1000.0f));
+            anyChanged = true;
+        }
+
         // Frame-rate independent easing: however often the host calls
         // uiIdle(), the animation converges at the same real-world speed.
         const float valueStep = 1.0f - std::exp(-dt * kValueAnimSpeed);
@@ -862,6 +952,7 @@ protected:
         drawSaveModal(width, height);
         drawAudioSettingsModal(width, height);
         drawUpdateModal(width, height);
+        drawTone3000Modal(width, height);
         drawTunerOverlay(width, height);
     }
 
@@ -1117,6 +1208,17 @@ protected:
             return true;
         }
 
+        if (tone3000Open)
+        {
+            // The dialog has no text fields, so the only key that means
+            // anything is Escape ("close"), and every other key is swallowed
+            // rather than falling through to the chain's own shortcuts while
+            // a modal is on screen.
+            if (ev.press && ev.key == kKeyEscape)
+                closeTone3000();
+            return true;
+        }
+
         if (editingKnobPedal >= 0)
         {
             if (!ev.press)
@@ -1183,6 +1285,14 @@ protected:
         {
             if (ev.press && ev.button == 1)
                 handleModalClick(mx, my);
+            return true;
+        }
+
+        // --- TONE3000 dialog: while open, it owns all mouse input ---
+        if (tone3000Open)
+        {
+            if (ev.press && ev.button == 1)
+                handleTone3000Click(mx, my);
             return true;
         }
 
@@ -1330,6 +1440,18 @@ protected:
             }
         }
 
+        // --- Status sidebar: the "Details" link next to the NAM model ---
+        // drawStatusSidebar() publishes this rect while drawing, so the click
+        // target is exactly the text that was on screen (same discipline as
+        // every other control in this file).
+        if (namDetailsVisible &&
+            mx >= namDetailsX && mx <= namDetailsX + namDetailsW &&
+            my >= namDetailsY && my <= namDetailsY + namDetailsH)
+        {
+            openTone3000ForPath(loadedNamPath());
+            return true;
+        }
+
         // --- Module clicks (knobs / switch / remove / drag handle) ---
         const std::vector<int> order = getActiveOrder();
         float y = kPedalRackTop + scrollOffset;
@@ -1438,6 +1560,21 @@ protected:
                         {
                             requestStateFile(def.stateKey);
                             return true;
+                        }
+
+                        // The TONE3000 button sits right after the file
+                        // loader on the same row; same rect
+                        // drawTone3000CardButton() draws into.
+                        if (isTone3000Slot(def))
+                        {
+                            float toneX = 0.0f, toneY = 0.0f;
+                            tone3000CardButtonRect(knobX, knobCenterY, toneX, toneY);
+                            if (mx >= toneX && mx <= toneX + kTone3000CardButtonW &&
+                                my >= toneY && my <= toneY + kFileLoaderH)
+                            {
+                                openTone3000(std::strcmp(def.stateKey, kNamModelStateKey) == 0);
+                                return true;
+                            }
                         }
                     }
                 }
@@ -1607,6 +1744,33 @@ protected:
 
     bool onScroll(const ScrollEvent& ev) override
     {
+        // While the TONE3000 dialog is open its own lists own the wheel -
+        // otherwise scrolling over the model picker would also scroll the
+        // pedal rack behind it.
+        if (tone3000Open)
+        {
+            const Tone3000Geom g = tone3000Geom();
+            const float delta = static_cast<float>(ev.delta.getY()) * 24.0f;
+
+            if (tone3000Tab == 1)
+            {
+                const float maxScroll = std::max(
+                    0.0f, static_cast<float>(tone3000FilteredIndices().size()) * kTone3000RowH - g.listH);
+                tone3000LibraryScroll = std::max(0.0f, std::min(maxScroll, tone3000LibraryScroll + delta));
+            }
+            else if (tone3000State.phase == AmpForgeTone3000::Phase::ChoosingModel)
+            {
+                const float listTop = g.bodyTop + 40.0f;
+                const float maxScroll = std::max(
+                    0.0f, static_cast<float>(tone3000State.tone.models.size()) * kTone3000RowH -
+                              (g.bodyBottom - listTop));
+                tone3000ModelScroll = std::max(0.0f, std::min(maxScroll, tone3000ModelScroll + delta));
+            }
+
+            repaint();
+            return true;
+        }
+
         if (static_cast<float>(ev.pos.getX()) < kPaletteWidth)
         {
             const float contentHeight = paletteContentHeight();
@@ -4211,6 +4375,1200 @@ private:
         drawButton(closeX, btnY, btnW, btnH, "Close", true);
     }
 
+    // ---------------------------------------------------------- TONE3000
+    //
+    // The NAM and Cabinet cards each get a small "TONE3000" button next to
+    // their file-loader button. Pressing it opens this dialog, which is the
+    // whole TONE3000 experience on AmpForge's side: a short explainer on
+    // first use, then "waiting in the browser", an optional model picker, the
+    // download, and the result. The Library tab is the "look at your NAM
+    // files" half: every downloaded model and IR, with the metadata that is
+    // actually readable out of the file (architecture, sample rate, the
+    // modeled_by/gear/tone_type fields from the .nam header) plus where it
+    // came from.
+    //
+    // The network work lives in Tone3000.cpp; everything here only reads
+    // snapshots and calls begin()/chooseModel()/cancel(). That keeps the
+    // audio-thread-adjacent UI code free of sockets and curl.
+
+    struct Tone3000Geom
+    {
+        float boxX = 0.0f;
+        float boxY = 0.0f;
+        float tabY = 0.0f;
+        float tabW = 86.0f;
+        float tabH = 26.0f;
+        float browseTabX = 0.0f;
+        float libraryTabX = 0.0f;
+        float bodyTop = 0.0f;
+        float bodyBottom = 0.0f;
+        float footerY = 0.0f;
+        float listX = 0.0f;
+        float listY = 0.0f;
+        float listW = 0.0f;
+        float listH = 0.0f;
+        float detailX = 0.0f;
+        float detailW = 0.0f;
+    };
+
+    // One source of truth for the dialog's geometry - drawing and hit-testing
+    // both call this, so a button can never be drawn somewhere it can't be
+    // clicked (the update dialog keeps the same discipline by hand).
+    Tone3000Geom tone3000Geom() const
+    {
+        Tone3000Geom g;
+        g.boxX = (static_cast<float>(getWidth()) - kTone3000BoxW) * 0.5f;
+        g.boxY = (static_cast<float>(getHeight()) - kTone3000BoxH) * 0.5f;
+        g.tabY = g.boxY + 16.0f;
+        g.libraryTabX = g.boxX + kTone3000BoxW - 22.0f - g.tabW;
+        g.browseTabX = g.libraryTabX - 8.0f - g.tabW;
+        g.bodyTop = g.boxY + 78.0f;
+        g.bodyBottom = g.boxY + kTone3000BoxH - 58.0f;
+        g.footerY = g.boxY + kTone3000BoxH - 44.0f;
+        g.listX = g.boxX + 22.0f;
+        g.listY = g.bodyTop + 40.0f;
+        g.listW = 296.0f;
+        g.listH = g.bodyBottom - g.listY;
+        g.detailX = g.listX + g.listW + 14.0f;
+        g.detailW = g.boxX + kTone3000BoxW - 22.0f - g.detailX;
+        return g;
+    }
+
+    bool tone3000IsNam() const
+    {
+        return tone3000Kind == AmpForgeTone3000::AssetKind::Nam;
+    }
+
+    const char* tone3000SlotName() const
+    {
+        return tone3000IsNam() ? "NAM" : "Cabinet";
+    }
+
+    // The small tab/filter pill used for Browse/Library and All/NAM/IR.
+    void drawTone3000Chip(float x, float y, float w, float h, const char* label, bool selected)
+    {
+        beginPath();
+        roundedRect(x, y, w, h, 5.0f);
+        fillColor(selected ? kColorButtonAccent.withAlpha(0.20f) : Color(255, 255, 255, 0.045f));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(x, y, w, h, 5.0f);
+        strokeWidth(1.0f);
+        strokeColor(selected ? kColorButtonAccent.withAlpha(0.70f) : Color(255, 255, 255, 0.09f));
+        stroke();
+        closePath();
+
+        fontSize(11.0f);
+        fillColor(selected ? kColorButtonAccent : kColorTextMuted);
+        textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+        text(x + w * 0.5f, y + h * 0.5f, label, nullptr);
+    }
+
+    // Breaks a sentence into lines no wider than maxWidth at the current font
+    // size. Returns the lines separately rather than one string with '\n'
+    // between them: NanoVG's text() here does not break on newlines (it draws
+    // the paragraph as one clipped line), so the caller has to place each
+    // line itself - that is what drawWrappedText() below is for. A single
+    // word wider than the column (a long URL, a mangled name) is truncated
+    // rather than allowed to run into the dialog's edge.
+    std::vector<std::string> wrapTextLines(const std::string& text, float maxWidth)
+    {
+        DGL_NAMESPACE::Rectangle<float> bounds;
+        std::vector<std::string> lines;
+        std::string line;
+        std::size_t index = 0;
+
+        while (index < text.size())
+        {
+            const std::size_t space = text.find(' ', index);
+            std::string word = text.substr(index, space == std::string::npos ? std::string::npos : space - index);
+            index = (space == std::string::npos) ? text.size() : space + 1;
+            if (word.empty())
+                continue;
+
+            if (textBounds(0.0f, 0.0f, word.c_str(), nullptr, bounds) > maxWidth)
+                word = truncateToFit(word, maxWidth);
+
+            const std::string attempt = line.empty() ? word : (line + " " + word);
+            if (line.empty() || textBounds(0.0f, 0.0f, attempt.c_str(), nullptr, bounds) <= maxWidth)
+            {
+                line = attempt;
+            }
+            else
+            {
+                lines.push_back(line);
+                line = word;
+            }
+        }
+
+        if (!line.empty())
+            lines.push_back(line);
+        return lines;
+    }
+
+    // Draws lines from wrapTextLines() one under another, each lineHeight
+    // apart (top-aligned, same as every other ALIGN_TOP|ALIGN_LEFT block in
+    // the TONE3000 dialog). Callers set fontSize()/fillColor()/textAlign()
+    // first; wrapping and drawing then use the same font metrics.
+    void drawWrappedText(float x, float y, const std::vector<std::string>& lines, float lineHeight)
+    {
+        for (std::size_t i = 0; i < lines.size(); ++i)
+            text(x, y + static_cast<float>(i) * lineHeight, lines[i].c_str(), nullptr);
+    }
+
+    // A rotating arc - the same "something is happening" language the update
+    // dialog uses text for, but the downloads here take long enough that a
+    // still image would look stuck.
+    void drawTone3000Spinner(float cx, float cy, float radius)
+    {
+        const float seconds = std::chrono::duration<float>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const float phase = std::fmod(seconds * 2.4f, 2.0f * static_cast<float>(M_PI));
+
+        beginPath();
+        arc(cx, cy, radius, 0.0f, 2.0f * static_cast<float>(M_PI), CW);
+        strokeWidth(3.0f);
+        strokeColor(Color(255, 255, 255, 0.10f));
+        stroke();
+        closePath();
+
+        beginPath();
+        arc(cx, cy, radius, phase, phase + 1.9f, CW);
+        strokeWidth(3.0f);
+        strokeColor(kColorButtonAccent);
+        stroke();
+        closePath();
+    }
+
+    // The card-level entry point. Kept visually distinct from the neutral
+    // file-loader button: this one is the "go get something new" action, and
+    // it lights up while a download for this slot is running.
+    void drawTone3000CardButton(float x, float centerY, bool nam, float alpha)
+    {
+        const float y = centerY - kFileLoaderH * 0.5f;
+        const bool busy = tone3000Client.busy() && tone3000State.kind ==
+                              (nam ? AmpForgeTone3000::AssetKind::Nam : AmpForgeTone3000::AssetKind::Ir);
+
+        beginPath();
+        roundedRect(x, y, kTone3000CardButtonW, kFileLoaderH, 5.0f);
+        fillPaint(linearGradient(x, y, x, y + kFileLoaderH,
+                                 Color(kColorButtonAccent, Color(255, 255, 255), 0.30f).withAlpha(alpha),
+                                 Color(kColorButtonAccent, Color(0, 0, 0), 0.10f).withAlpha(alpha)));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(x, y, kTone3000CardButtonW, kFileLoaderH, 5.0f);
+        strokeWidth(1.0f);
+        strokeColor(Color(255, 255, 255, busy ? 0.45f : 0.18f).withAlpha(alpha));
+        stroke();
+        closePath();
+
+        fontSize(11.0f);
+        fillColor(kColorTextDark.withAlpha(alpha));
+        textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+        textLetterSpacing(0.6f);
+        text(x + kTone3000CardButtonW * 0.5f, y + kFileLoaderH * 0.5f, busy ? "TONE3000..." : "TONE3000", nullptr);
+        textLetterSpacing(0.0f);
+    }
+
+    static void tone3000CardButtonRect(float fileLoaderX, float centerY, float& x, float& y)
+    {
+        x = fileLoaderX + kFileLoaderW + 8.0f;
+        y = centerY - kFileLoaderH * 0.5f;
+    }
+
+    bool isTone3000Slot(const PedalDef& def) const
+    {
+        if (def.stateKey == nullptr)
+            return false;
+        if (!AmpForgeTone3000::Client::configured())
+            return false; // empty -DAMPFORGE_TONE3000_CLIENT_ID = no button at all
+        return std::strcmp(def.stateKey, kNamModelStateKey) == 0 ||
+               std::strcmp(def.stateKey, kCabinetIRStateKey) == 0;
+    }
+
+    void openTone3000(bool nam)
+    {
+        tone3000Open = true;
+        tone3000Tab = 0;
+        tone3000Kind = nam ? AmpForgeTone3000::AssetKind::Nam : AmpForgeTone3000::AssetKind::Ir;
+        tone3000DetailsNote.clear();
+        tone3000Client.loadStoredSession();
+        tone3000State = tone3000Client.snapshot();
+        tone3000SeenRevision = tone3000State.revision;
+        refreshTone3000Library();
+        tone3000NextLibraryScan = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(static_cast<int>(kTone3000LibraryRefreshSec * 1000.0f));
+
+        // Returning users get the browser straight away - that is the whole
+        // promise of the button ("press it and pick a tone"). A previous
+        // result/error is not shown again; only a genuinely in-flight flow
+        // (or the very first run) waits for the user.
+        const auto phase = tone3000State.phase;
+        if (tone3000State.onboarded && !tone3000Client.busy() &&
+            (phase == AmpForgeTone3000::Phase::Idle ||
+             phase == AmpForgeTone3000::Phase::Done ||
+             phase == AmpForgeTone3000::Phase::Error))
+        {
+            startTone3000Flow();
+        }
+
+        repaint();
+    }
+
+    void startTone3000Flow()
+    {
+        tone3000DetailsNote.clear();
+
+        // The user has now seen the explainer and acted on it, so the next
+        // open can go straight to the browser. Persisted with the tokens.
+        tone3000Client.markOnboarded();
+        tone3000State.onboarded = true;
+
+        tone3000Client.begin(tone3000Kind);
+        tone3000State = tone3000Client.snapshot();
+        tone3000SeenRevision = tone3000State.revision;
+        repaint();
+    }
+
+    void closeTone3000()
+    {
+        // A running flow keeps going if the user just closes the dialog -
+        // cancelling here would throw away a download that is nearly done.
+        // The flow's own "Cancel" button is the way to actually stop it.
+        tone3000Open = false;
+        repaint();
+    }
+
+    void refreshTone3000Library()
+    {
+        tone3000Library = AmpForgeTone3000::Client::scanLibrary();
+        if (tone3000Selected >= static_cast<int>(tone3000Library.size()))
+            tone3000Selected = tone3000Library.empty() ? -1 : static_cast<int>(tone3000Library.size()) - 1;
+    }
+
+    // The path currently in the NAM slot, straight from stateValues - the
+    // same source the sidebar and the card's file-loader button read.
+    std::string loadedNamPath() const
+    {
+        const auto it = stateValues.find(kNamModelStateKey);
+        return (it != stateValues.end()) ? it->second : std::string();
+    }
+
+    // Windows paths are case-insensitive and DPF state values can arrive with
+    // whatever separators the host was handed, so the loaded path and a
+    // scanned library path are compared in one normalised form.
+    static std::string comparablePath(const std::string& path)
+    {
+        std::string out;
+        out.reserve(path.size());
+        for (char c : path)
+        {
+            if (c == '\\')
+                out += '/';
+            else
+                out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return out;
+    }
+
+    // Opens the dialog straight on the Library tab, with `path` selected -
+    // the sidebar's "Details" link. Nothing is downloaded or started here;
+    // it is purely the "let me look at what I loaded" path.
+    void openTone3000ForPath(const std::string& path)
+    {
+        tone3000Open = true;
+        tone3000Tab = 1;
+        // "Show me this file" means show everything - a leftover NAM/IR
+        // filter from an earlier visit must not hide the row being asked for.
+        tone3000LibraryFilter = 0;
+        tone3000DetailsNote.clear();
+        tone3000Client.loadStoredSession();
+        tone3000State = tone3000Client.snapshot();
+        tone3000SeenRevision = tone3000State.revision;
+        refreshTone3000Library();
+
+        tone3000Selected = -1;
+        const std::string wanted = comparablePath(path);
+        for (std::size_t i = 0; i < tone3000Library.size(); ++i)
+        {
+            if (comparablePath(tone3000Library[i].path) == wanted)
+            {
+                tone3000Selected = static_cast<int>(i);
+                break;
+            }
+        }
+
+        tone3000NextLibraryScan = std::chrono::steady_clock::now() +
+                                  std::chrono::milliseconds(static_cast<int>(kTone3000LibraryRefreshSec * 1000.0f));
+        repaint();
+    }
+
+    // Indexes into tone3000Library that survive the All/NAM/IR filter.
+    std::vector<int> tone3000FilteredIndices() const
+    {
+        std::vector<int> indices;
+        indices.reserve(tone3000Library.size());
+        for (std::size_t i = 0; i < tone3000Library.size(); ++i)
+        {
+            const bool isNam = tone3000Library[i].kind == AmpForgeTone3000::AssetKind::Nam;
+            if (tone3000LibraryFilter == 0 || (tone3000LibraryFilter == 1 && isNam) ||
+                (tone3000LibraryFilter == 2 && !isNam))
+                indices.push_back(static_cast<int>(i));
+        }
+        return indices;
+    }
+
+    struct Tone3000Action
+    {
+        int id = 0;
+        const char* label = "";
+        float width = 130.0f;
+        bool primary = false;
+    };
+
+    // Buttons for the current view state. Drawing and hit-testing both walk
+    // this list, so the two can't disagree about which buttons exist.
+    std::vector<Tone3000Action> tone3000Actions() const
+    {
+        using Phase = AmpForgeTone3000::Phase;
+        std::vector<Tone3000Action> actions;
+
+        if (tone3000Tab == 1)
+        {
+            actions.push_back({10, "Close", 110.0f, true});
+            return actions;
+        }
+
+        switch (tone3000State.phase)
+        {
+        case Phase::Idle:
+            if (tone3000State.signedIn)
+                actions.push_back({1, "Sign out", 100.0f, false});
+            actions.push_back({2, "Open TONE3000", 150.0f, true});
+            break;
+        case Phase::Starting:
+        case Phase::LoadingTone:
+            actions.push_back({3, "Cancel", 110.0f, false});
+            break;
+        case Phase::WaitingForBrowser:
+            actions.push_back({3, "Cancel", 110.0f, false});
+            actions.push_back({4, "Open page again", 150.0f, true});
+            break;
+        case Phase::ChoosingModel:
+        case Phase::Downloading:
+            actions.push_back({3, "Cancel", 110.0f, false});
+            break;
+        case Phase::Done:
+            if (!tone3000State.tone.pageUrl.empty())
+                actions.push_back({5, "Open on TONE3000", 150.0f, false});
+            actions.push_back({6, "View in library", 130.0f, false});
+            actions.push_back({7, "Done", 100.0f, true});
+            break;
+        case Phase::Error:
+            actions.push_back({8, "Close", 100.0f, false});
+            if (tone3000State.errorKind != AmpForgeTone3000::ErrorKind::NotConfigured)
+                actions.push_back({9, "Try again", 130.0f, true});
+            break;
+        }
+        return actions;
+    }
+
+    // Lays a button list out right-to-left from the dialog's right edge.
+    std::vector<float> tone3000ActionXs(const std::vector<Tone3000Action>& actions) const
+    {
+        const Tone3000Geom g = tone3000Geom();
+        std::vector<float> xs(actions.size(), 0.0f);
+        float cursor = g.boxX + kTone3000BoxW - 22.0f;
+        for (int i = static_cast<int>(actions.size()) - 1; i >= 0; --i)
+        {
+            cursor -= actions[static_cast<std::size_t>(i)].width;
+            xs[static_cast<std::size_t>(i)] = cursor;
+            cursor -= 10.0f;
+        }
+        return xs;
+    }
+
+    void drawTone3000Modal(float width, float height)
+    {
+        if (!tone3000Open)
+            return;
+
+        const Tone3000Geom g = tone3000Geom();
+
+        beginPath();
+        rect(0.0f, 0.0f, width, height);
+        fillColor(kColorModalOverlay.withAlpha(0.6f));
+        fill();
+        closePath();
+
+        beginPath();
+        rect(g.boxX - 30.0f, g.boxY - 20.0f, kTone3000BoxW + 60.0f, kTone3000BoxH + 60.0f);
+        fillPaint(boxGradient(g.boxX, g.boxY + 6.0f, kTone3000BoxW, kTone3000BoxH, 10.0f, 22.0f,
+                              Color(0, 0, 0, 0.6f), Color(0, 0, 0, 0.0f)));
+        fill();
+        closePath();
+
+        beginPath();
+        roundedRect(g.boxX, g.boxY, kTone3000BoxW, kTone3000BoxH, 10.0f);
+        fillPaint(linearGradient(g.boxX, g.boxY, g.boxX, g.boxY + kTone3000BoxH,
+                                 Color(38, 38, 46), kColorModalBox));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(g.boxX, g.boxY, kTone3000BoxW, kTone3000BoxH, 10.0f);
+        strokeWidth(1.0f);
+        strokeColor(Color(255, 255, 255, 0.08f));
+        stroke();
+        closePath();
+
+        // Header. The blue "TONE3000" is the one place this dialog uses the
+        // integration's own accent instead of the app's, so it reads as a
+        // different place rather than another AmpForge panel.
+        fontSize(16.0f);
+        fillColor(kColorTextPrimary);
+        textAlign(ALIGN_LEFT | ALIGN_TOP);
+        text(g.boxX + 22.0f, g.boxY + 16.0f, "TONE3000", nullptr);
+
+        fontSize(10.5f);
+        fillColor(kColorTextMuted);
+        text(g.boxX + 22.0f, g.boxY + 42.0f, "NAM models and cabinet IRs, straight into the chain.", nullptr);
+
+        drawTone3000Chip(g.browseTabX, g.tabY, g.tabW, g.tabH, "Browse", tone3000Tab == 0);
+        drawTone3000Chip(g.libraryTabX, g.tabY, g.tabW, g.tabH, "Library", tone3000Tab == 1);
+
+        beginPath();
+        moveTo(g.boxX + 22.0f, g.boxY + 70.0f);
+        lineTo(g.boxX + kTone3000BoxW - 22.0f, g.boxY + 70.0f);
+        strokeWidth(1.0f);
+        strokeColor(Color(255, 255, 255, 0.07f));
+        stroke();
+        closePath();
+
+        if (tone3000Tab == 0)
+            drawTone3000BrowseTab(g);
+        else
+            drawTone3000LibraryTab(g);
+
+        const std::vector<Tone3000Action> actions = tone3000Actions();
+        const std::vector<float> xs = tone3000ActionXs(actions);
+        for (std::size_t i = 0; i < actions.size(); ++i)
+            drawButton(xs[i], g.footerY, actions[i].width, 32.0f, actions[i].label, actions[i].primary);
+    }
+
+    void drawTone3000BrowseTab(const Tone3000Geom& g)
+    {
+        using Phase = AmpForgeTone3000::Phase;
+        const float contentX = g.boxX + 22.0f;
+        const float contentW = kTone3000BoxW - 44.0f;
+
+        switch (tone3000State.phase)
+        {
+        case Phase::Idle:
+        {
+            fontSize(12.5f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+
+            std::string intro;
+            if (!tone3000State.onboarded)
+            {
+                intro = tone3000IsNam()
+                    ? "AmpForge opens tone3000.com in your browser, filtered to NAM models. "
+                      "Pick a tone there - the model downloads into your library and loads into the NAM slot, "
+                      "no file dialog needed."
+                    : "AmpForge opens tone3000.com in your browser, filtered to IR files. "
+                      "Pick a tone there - the IR downloads into your library and loads into the Cabinet slot, "
+                      "no file dialog needed.";
+            }
+            else
+            {
+                intro = tone3000IsNam()
+                    ? "Pick a NAM on tone3000.com - it lands in your library and loads into the NAM slot."
+                    : "Pick an IR on tone3000.com - it lands in your library and loads into the Cabinet slot.";
+            }
+
+            fontSize(12.5f);
+            const std::vector<std::string> wrapped = wrapTextLines(intro, contentW);
+            drawWrappedText(contentX, g.bodyTop + 2.0f, wrapped, 16.0f);
+
+            // Only shown the first time: it is the answer to "will this ask
+            // for my password?" before the browser makes that obvious.
+            if (!tone3000State.onboarded)
+            {
+                fontSize(11.0f);
+                fillColor(kColorTextMuted);
+                const std::vector<std::string> note = wrapTextLines(
+                    "You sign in to TONE3000 once, in the browser. AmpForge never sees your password, "
+                    "and the sign-in token stays on this machine.", contentW);
+                drawWrappedText(contentX, g.bodyTop + 86.0f, note, 14.0f);
+            }
+
+            // Session line - green dot when signed in, muted otherwise.
+            const float statusY = g.bodyTop + (tone3000State.onboarded ? 54.0f : 148.0f);
+            beginPath();
+            circle(contentX + 4.0f, statusY + 6.0f, 4.0f);
+            fillColor(tone3000State.signedIn ? kColorOn : kColorTextMuted.withAlpha(0.6f));
+            fill();
+            closePath();
+
+            fontSize(11.5f);
+            fillColor(tone3000State.signedIn ? kColorTextPrimary : kColorTextMuted);
+            std::string status = "Not signed in yet - TONE3000 asks in the browser the first time.";
+            if (tone3000State.signedIn)
+                status = tone3000State.account.empty() ? "Signed in to TONE3000."
+                                                       : ("Signed in as " + tone3000State.account + ".");
+            text(contentX + 14.0f, statusY, status.c_str(), nullptr);
+
+            // Notes like "Cancelled. Nothing was changed." land here, so a
+            // cancel is visibly acknowledged instead of the dialog silently
+            // resetting to its intro.
+            if (!tone3000State.status.empty())
+            {
+                fontSize(10.5f);
+                fillColor(kColorTextMuted);
+                text(contentX + 14.0f, statusY + 20.0f, tone3000State.status.c_str(), nullptr);
+            }
+
+            // The terms this integration is built around, said plainly.
+            fontSize(10.5f);
+            fillColor(kColorTextMuted.withAlpha(0.8f));
+            std::string privacyText =
+                "Only the tone you pick is downloaded, when you ask for it. Nothing is fetched in the background.";
+            if (tone3000IsNam())
+                privacyText += " The picker lists A2 models, TONE3000's current standard.";
+            const std::vector<std::string> privacy = wrapTextLines(privacyText, contentW);
+            // Anchored to the bottom of the body, above the button row: the
+            // two wrapped lines occupy bodyBottom-44 .. bodyBottom-16.
+            drawWrappedText(contentX, g.bodyBottom - 44.0f, privacy, 14.0f);
+            break;
+        }
+
+        case Phase::Starting:
+        case Phase::LoadingTone:
+        {
+            const float cx = g.boxX + kTone3000BoxW * 0.5f;
+            drawTone3000Spinner(cx, g.bodyTop + 70.0f, 17.0f);
+
+            fontSize(13.0f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_CENTER | ALIGN_TOP);
+            text(cx, g.bodyTop + 112.0f, tone3000State.status.c_str(), nullptr);
+            break;
+        }
+
+        case Phase::WaitingForBrowser:
+        {
+            const float cx = g.boxX + kTone3000BoxW * 0.5f;
+            drawTone3000Spinner(cx, g.bodyTop + 58.0f, 17.0f);
+
+            fontSize(13.5f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_CENTER | ALIGN_TOP);
+            text(cx, g.bodyTop + 100.0f, tone3000State.status.c_str(), nullptr);
+
+            fontSize(11.0f);
+            fillColor(kColorTextMuted);
+            text(cx, g.bodyTop + 126.0f, "Finish in your browser - this window updates on its own.", nullptr);
+            text(cx, g.bodyTop + 148.0f, "Closed the tab by mistake? Use \"Open page again\".", nullptr);
+            break;
+        }
+
+        case Phase::ChoosingModel:
+        {
+            fontSize(12.5f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            std::string title = tone3000State.tone.title.empty() ? "This tone" : tone3000State.tone.title;
+            text(contentX, g.bodyTop, truncateToFit(title, contentW).c_str(), nullptr);
+
+            fontSize(10.5f);
+            fillColor(kColorTextMuted);
+            std::string sub = tone3000State.tone.creator;
+            if (sub.empty())
+                sub = "Choose which model to load:";
+            else
+                sub += " - choose which model to load:";
+            text(contentX, g.bodyTop + 18.0f, truncateToFit(sub, contentW).c_str(), nullptr);
+
+            const float listTop = g.bodyTop + 40.0f;
+            const float listH = g.bodyBottom - listTop;
+            const int count = static_cast<int>(tone3000State.tone.models.size());
+            const int visible = std::max(1, static_cast<int>(listH / kTone3000RowH));
+            const float maxScroll = std::max(0.0f, static_cast<float>(count) * kTone3000RowH - listH);
+            tone3000ModelScroll = std::max(0.0f, std::min(tone3000ModelScroll, maxScroll));
+
+            save();
+            scissor(g.listX, listTop, contentW, listH);
+            for (int i = 0; i < count; ++i)
+            {
+                const float rowY = listTop + static_cast<float>(i) * kTone3000RowH - tone3000ModelScroll;
+                if (rowY + kTone3000RowH < listTop || rowY > listTop + listH)
+                    continue;
+
+                const AmpForgeTone3000::ModelEntry& model = tone3000State.tone.models[static_cast<std::size_t>(i)];
+
+                beginPath();
+                roundedRect(g.listX, rowY + 1.0f, contentW, kTone3000RowH - 4.0f, 6.0f);
+                fillColor(Color(255, 255, 255, 0.045f));
+                fill();
+                closePath();
+
+                fontSize(12.5f);
+                fillColor(kColorTextPrimary);
+                textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+                text(g.listX + 12.0f, rowY + 16.0f, truncateToFit(model.name, contentW - 110.0f).c_str(), nullptr);
+
+                std::string meta;
+                if (!model.architecture.empty())
+                    meta += model.architecture;
+                if (!model.size.empty())
+                    meta += (meta.empty() ? "" : "  -  ") + model.size;
+                if (meta.empty())
+                    meta = "NAM model";
+
+                fontSize(10.5f);
+                fillColor(kColorTextMuted);
+                text(g.listX + 12.0f, rowY + 32.0f, meta.c_str(), nullptr);
+
+                fontSize(11.0f);
+                fillColor(kColorButtonAccent);
+                textAlign(ALIGN_RIGHT | ALIGN_MIDDLE);
+                text(g.listX + contentW - 12.0f, rowY + kTone3000RowH * 0.5f - 1.0f, "Load", nullptr);
+            }
+            restore();
+
+            if (maxScroll > 0.0f)
+            {
+                const float thumbH = std::max(20.0f, listH * (listH / (listH + maxScroll)));
+                const float thumbY = listTop + (listH - thumbH) * (tone3000ModelScroll / maxScroll);
+                beginPath();
+                roundedRect(g.listX + contentW - 3.0f, thumbY, 3.0f, thumbH, 1.5f);
+                fillColor(kColorScrollbar);
+                fill();
+                closePath();
+            }
+
+            (void)visible;
+            break;
+        }
+
+        case Phase::Downloading:
+        {
+            fontSize(12.5f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            const std::string title = tone3000State.tone.title.empty() ? "Downloading" : tone3000State.tone.title;
+            text(contentX, g.bodyTop, truncateToFit(title, contentW).c_str(), nullptr);
+
+            fontSize(10.5f);
+            fillColor(kColorTextMuted);
+            std::string sub = tone3000State.tone.creator;
+            if (tone3000State.chosenModel >= 0 &&
+                tone3000State.chosenModel < static_cast<int>(tone3000State.tone.models.size()))
+            {
+                const std::string& modelName =
+                    tone3000State.tone.models[static_cast<std::size_t>(tone3000State.chosenModel)].name;
+                sub += (sub.empty() ? "" : " - ") + modelName;
+            }
+            text(contentX, g.bodyTop + 18.0f, truncateToFit(sub, contentW).c_str(), nullptr);
+
+            // Indeterminate bar: the API doesn't hand out a Content-Length in
+            // the model payload, so the honest thing is movement plus the
+            // bytes actually written (from the download watcher).
+            const float trackY = g.bodyTop + 84.0f;
+            beginPath();
+            roundedRect(contentX, trackY, contentW, 8.0f, 4.0f);
+            fillColor(kColorKnobTrack);
+            fill();
+            closePath();
+
+            const float seconds = std::chrono::duration<float>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            const float segmentW = contentW * 0.28f;
+            const float travel = std::fmod(seconds * 0.55f, 1.0f);
+            beginPath();
+            roundedRect(contentX + travel * (contentW - segmentW), trackY, segmentW, 8.0f, 4.0f);
+            fillColor(kColorButtonAccent.withAlpha(0.85f));
+            fill();
+            closePath();
+
+            char bytesText[64];
+            if (tone3000State.downloadedBytes > 0)
+                std::snprintf(bytesText, sizeof(bytesText), "%.1f MB so far",
+                              static_cast<double>(tone3000State.downloadedBytes) / (1024.0 * 1024.0));
+            else
+                std::snprintf(bytesText, sizeof(bytesText), "Starting download...");
+
+            fontSize(10.5f);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_CENTER | ALIGN_TOP);
+            text(g.boxX + kTone3000BoxW * 0.5f, trackY + 18.0f, bytesText, nullptr);
+            break;
+        }
+
+        case Phase::Done:
+        {
+            const float cx = g.boxX + kTone3000BoxW * 0.5f;
+
+            beginPath();
+            circle(cx, g.bodyTop + 46.0f, 20.0f);
+            fillColor(kColorOn.withAlpha(0.16f));
+            fill();
+            closePath();
+            beginPath();
+            circle(cx, g.bodyTop + 46.0f, 20.0f);
+            strokeWidth(1.5f);
+            strokeColor(kColorOn.withAlpha(0.7f));
+            stroke();
+            closePath();
+            beginPath();
+            moveTo(cx - 8.0f, g.bodyTop + 46.0f);
+            lineTo(cx - 2.0f, g.bodyTop + 52.0f);
+            lineTo(cx + 9.0f, g.bodyTop + 39.0f);
+            strokeWidth(2.5f);
+            strokeColor(kColorOn);
+            stroke();
+            closePath();
+
+            fontSize(15.0f);
+            fillColor(kColorOn);
+            textAlign(ALIGN_CENTER | ALIGN_TOP);
+            text(cx, g.bodyTop + 78.0f, tone3000State.status.c_str(), nullptr);
+
+            const std::string title = tone3000State.tone.title.empty()
+                ? std::string("Downloaded")
+                : tone3000State.tone.title;
+            fontSize(12.5f);
+            fillColor(kColorTextPrimary);
+            text(cx, g.bodyTop + 106.0f, truncateToFit(title, contentW).c_str(), nullptr);
+
+            std::string modelName;
+            if (tone3000State.chosenModel >= 0 &&
+                tone3000State.chosenModel < static_cast<int>(tone3000State.tone.models.size()))
+                modelName = tone3000State.tone.models[static_cast<std::size_t>(tone3000State.chosenModel)].name;
+            if (!modelName.empty())
+            {
+                fontSize(10.5f);
+                fillColor(kColorTextMuted);
+                text(cx, g.bodyTop + 126.0f, truncateToFit(modelName, contentW).c_str(), nullptr);
+            }
+
+            fontSize(10.5f);
+            fillColor(kColorTextMuted.withAlpha(0.8f));
+            const std::string saved = "Saved to your library as " +
+                std::filesystem::path(tone3000State.savedPath).filename().string();
+            text(cx, g.bodyBottom - 26.0f, truncateToFit(saved, contentW).c_str(), nullptr);
+            break;
+        }
+
+        case Phase::Error:
+        {
+            fontSize(14.0f);
+            fillColor(kColorRemove);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            text(contentX, g.bodyTop, "Something went wrong", nullptr);
+
+            fontSize(11.5f);
+            fillColor(kColorTextPrimary);
+            const std::vector<std::string> wrapped = wrapTextLines(tone3000State.error, contentW);
+            drawWrappedText(contentX, g.bodyTop + 28.0f, wrapped, 15.0f);
+            break;
+        }
+        }
+    }
+
+    void drawTone3000LibraryTab(const Tone3000Geom& g)
+    {
+        const float contentX = g.boxX + 22.0f;
+
+        // Filter chips + the folder shortcut.
+        drawTone3000Chip(contentX, g.bodyTop, 58.0f, 26.0f, "All", tone3000LibraryFilter == 0);
+        drawTone3000Chip(contentX + 66.0f, g.bodyTop, 58.0f, 26.0f, "NAM", tone3000LibraryFilter == 1);
+        drawTone3000Chip(contentX + 132.0f, g.bodyTop, 58.0f, 26.0f, "IR", tone3000LibraryFilter == 2);
+        drawButton(g.boxX + kTone3000BoxW - 22.0f - 116.0f, g.bodyTop, 116.0f, 26.0f, "Open folder", false);
+
+        const std::vector<int> filtered = tone3000FilteredIndices();
+        const float maxScroll = std::max(0.0f, static_cast<float>(filtered.size()) * kTone3000RowH - g.listH);
+        tone3000LibraryScroll = std::max(0.0f, std::min(tone3000LibraryScroll, maxScroll));
+
+        // --- list
+        if (filtered.empty())
+        {
+            fontSize(11.5f);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            if (tone3000Library.empty())
+            {
+                const std::vector<std::string> emptyLines = wrapTextLines(
+                    "Your library is empty. Browse TONE3000 to add a NAM model or an IR.", g.listW - 8.0f);
+                drawWrappedText(g.listX + 4.0f, g.listY + 24.0f, emptyLines, 16.0f);
+            }
+            else
+            {
+                text(g.listX + 4.0f, g.listY + 24.0f, "No files match this filter.", nullptr);
+            }
+        }
+        else
+        {
+            save();
+            scissor(g.listX, g.listY, g.listW, g.listH);
+            for (std::size_t row = 0; row < filtered.size(); ++row)
+            {
+                const int libraryIndex = filtered[row];
+                const float rowY = g.listY + static_cast<float>(row) * kTone3000RowH - tone3000LibraryScroll;
+                if (rowY + kTone3000RowH < g.listY || rowY > g.listY + g.listH)
+                    continue;
+
+                const AmpForgeTone3000::LibraryEntry& entry = tone3000Library[static_cast<std::size_t>(libraryIndex)];
+                const bool selected = (tone3000Selected == libraryIndex);
+
+                beginPath();
+                roundedRect(g.listX, rowY + 1.0f, g.listW, kTone3000RowH - 4.0f, 6.0f);
+                fillColor(selected ? kColorButtonAccent.withAlpha(0.16f) : Color(255, 255, 255, 0.04f));
+                fill();
+                closePath();
+                if (selected)
+                {
+                    beginPath();
+                    roundedRect(g.listX, rowY + 1.0f, g.listW, kTone3000RowH - 4.0f, 6.0f);
+                    strokeWidth(1.0f);
+                    strokeColor(kColorButtonAccent.withAlpha(0.55f));
+                    stroke();
+                    closePath();
+                }
+
+                fontSize(12.0f);
+                fillColor(kColorTextPrimary);
+                textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+                text(g.listX + 10.0f, rowY + 15.0f, truncateToFit(entry.title, g.listW - 52.0f).c_str(), nullptr);
+
+                std::string meta;
+                if (entry.kind == AmpForgeTone3000::AssetKind::Nam)
+                    meta = "NAM";
+                else
+                    meta = "IR";
+                if (!entry.architecture.empty())
+                    meta += "  -  " + entry.architecture;
+                if (!entry.creator.empty())
+                    meta += "  -  " + entry.creator;
+
+                fontSize(10.0f);
+                fillColor(kColorTextMuted);
+                text(g.listX + 10.0f, rowY + 31.0f, truncateToFit(meta, g.listW - 20.0f).c_str(), nullptr);
+            }
+            restore();
+
+            // Thin scroll indicator, same language as the rack's.
+            if (maxScroll > 0.0f)
+            {
+                const float thumbH = std::max(24.0f, g.listH * (g.listH / (g.listH + maxScroll)));
+                const float thumbY = g.listY + (g.listH - thumbH) * (tone3000LibraryScroll / maxScroll);
+                beginPath();
+                roundedRect(g.listX + g.listW - 3.0f, thumbY, 3.0f, thumbH, 1.5f);
+                fillColor(kColorScrollbar);
+                fill();
+                closePath();
+            }
+        }
+
+        // --- details pane
+        beginPath();
+        roundedRect(g.detailX, g.listY, g.detailW, g.listH, 8.0f);
+        fillColor(Color(255, 255, 255, 0.025f));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(g.detailX, g.listY, g.detailW, g.listH, 8.0f);
+        strokeWidth(1.0f);
+        strokeColor(Color(255, 255, 255, 0.06f));
+        stroke();
+        closePath();
+
+        const float pad = 14.0f;
+        const float textX = g.detailX + pad;
+        const float textW = g.detailW - pad * 2.0f;
+
+        if (tone3000Selected < 0 || tone3000Selected >= static_cast<int>(tone3000Library.size()))
+        {
+            fontSize(11.5f);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            const std::vector<std::string> placeholder = tone3000Library.empty()
+                ? wrapTextLines("Downloaded models and IRs show up here, with their details.", textW)
+                : wrapTextLines("Select a file to see its details.", textW);
+            drawWrappedText(textX, g.listY + 20.0f, placeholder, 16.0f);
+            return;
+        }
+
+        const AmpForgeTone3000::LibraryEntry& entry = tone3000Library[static_cast<std::size_t>(tone3000Selected)];
+
+        float y = g.listY + 16.0f;
+
+        fontSize(12.5f);
+        fillColor(kColorTextPrimary);
+        textAlign(ALIGN_LEFT | ALIGN_TOP);
+        const std::vector<std::string> titleLines = wrapTextLines(entry.title, textW);
+        drawWrappedText(textX, y, titleLines, 16.0f);
+        y += 2.0f + 16.0f * static_cast<float>(titleLines.size());
+
+        if (!entry.creator.empty())
+        {
+            fontSize(10.5f);
+            fillColor(kColorTextMuted);
+            text(textX, y, truncateToFit(entry.creator, textW).c_str(), nullptr);
+            y += 15.0f;
+        }
+        y += 6.0f;
+
+        const auto detailRow = [&](const char* label, const std::string& value) {
+            if (value.empty())
+                return;
+            fontSize(10.0f);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            text(textX, y, label, nullptr);
+            fontSize(10.5f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_RIGHT | ALIGN_TOP);
+            text(g.detailX + g.detailW - pad, y, truncateToFit(value, textW - 74.0f).c_str(), nullptr);
+            y += 17.0f;
+        };
+
+        std::string architecture = entry.architecture;
+        if (architecture.empty())
+            architecture = entry.kind == AmpForgeTone3000::AssetKind::Nam ? "Unknown" : "IR";
+
+        detailRow("Architecture", architecture);
+        if (entry.sampleRate > 0)
+            detailRow("Sample rate", std::to_string(entry.sampleRate) + " Hz");
+        if (entry.bytes > 0)
+        {
+            char sizeText[32];
+            if (entry.bytes >= 1024LL * 1024LL)
+                std::snprintf(sizeText, sizeof(sizeText), "%.1f MB", static_cast<double>(entry.bytes) / (1024.0 * 1024.0));
+            else
+                std::snprintf(sizeText, sizeof(sizeText), "%.0f KB", static_cast<double>(entry.bytes) / 1024.0);
+            detailRow("File size", sizeText);
+        }
+        if (!entry.namModeledBy.empty())
+            detailRow("Modeled by", entry.namModeledBy);
+        if (!entry.namGear.empty())
+            detailRow("Gear", entry.namGear);
+        if (!entry.namToneType.empty())
+            detailRow("Tone type", entry.namToneType);
+        if (!entry.addedAt.empty())
+            detailRow("Added", entry.addedAt);
+
+        detailRow("File", std::filesystem::path(entry.path).filename().string());
+
+        if (!entry.modelName.empty() && entry.modelName != entry.title)
+        {
+            fontSize(10.0f);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_LEFT | ALIGN_TOP);
+            text(textX, y + 2.0f, truncateToFit("Model: " + entry.modelName, textW).c_str(), nullptr);
+        }
+
+        // Actions pinned to the bottom of the pane.
+        const float buttonH = 30.0f;
+        const float loadY = g.listY + g.listH - pad - buttonH;
+        const float pageY = loadY - 8.0f - buttonH;
+
+        if (!entry.pageUrl.empty())
+        {
+            drawButton(textX, pageY, textW, buttonH, "Open on TONE3000", false);
+        }
+
+        drawButton(textX, loadY, textW, buttonH,
+                   entry.kind == AmpForgeTone3000::AssetKind::Nam ? "Load into NAM" : "Load into Cabinet", true);
+
+        if (!tone3000DetailsNote.empty())
+        {
+            fontSize(10.0f);
+            fillColor(kColorOn);
+            textAlign(ALIGN_LEFT | ALIGN_BOTTOM);
+            text(textX, pageY - 8.0f, tone3000DetailsNote.c_str(), nullptr);
+        }
+    }
+
+    void handleTone3000Click(float mx, float my)
+    {
+        const Tone3000Geom g = tone3000Geom();
+
+        const auto inRect = [&](float x, float y, float w, float h) {
+            return mx >= x && mx <= x + w && my >= y && my <= y + h;
+        };
+
+        // Backdrop click closes, same as the update dialog.
+        if (!inRect(g.boxX, g.boxY, kTone3000BoxW, kTone3000BoxH))
+        {
+            closeTone3000();
+            return;
+        }
+
+        if (inRect(g.browseTabX, g.tabY, g.tabW, g.tabH))
+        {
+            tone3000Tab = 0;
+            repaint();
+            return;
+        }
+        if (inRect(g.libraryTabX, g.tabY, g.tabW, g.tabH))
+        {
+            tone3000Tab = 1;
+            refreshTone3000Library();
+            repaint();
+            return;
+        }
+
+        if (tone3000Tab == 1)
+        {
+            const float contentX = g.boxX + 22.0f;
+
+            if (inRect(contentX, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 0; repaint(); return; }
+            if (inRect(contentX + 66.0f, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 1; repaint(); return; }
+            if (inRect(contentX + 132.0f, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 2; repaint(); return; }
+
+            if (inRect(g.boxX + kTone3000BoxW - 22.0f - 116.0f, g.bodyTop, 116.0f, 26.0f))
+            {
+                // Open the folder the row under the cursor lives in, when
+                // there is one; otherwise fall back to the active filter so
+                // "All" still has a predictable meaning (NAM first).
+                AmpForgeTone3000::AssetKind folderKind =
+                    (tone3000LibraryFilter == 2) ? AmpForgeTone3000::AssetKind::Ir
+                                                 : AmpForgeTone3000::AssetKind::Nam;
+                if (tone3000Selected >= 0 && tone3000Selected < static_cast<int>(tone3000Library.size()))
+                    folderKind = tone3000Library[static_cast<std::size_t>(tone3000Selected)].kind;
+                AmpForgeTone3000::Client::openLibraryFolder(folderKind);
+                return;
+            }
+
+            // List rows.
+            if (inRect(g.listX, g.listY, g.listW, g.listH))
+            {
+                const std::vector<int> filtered = tone3000FilteredIndices();
+                const int row = static_cast<int>((my - g.listY + tone3000LibraryScroll) / kTone3000RowH);
+                if (row >= 0 && row < static_cast<int>(filtered.size()))
+                {
+                    tone3000Selected = filtered[static_cast<std::size_t>(row)];
+                    tone3000DetailsNote.clear();
+                    repaint();
+                }
+                return;
+            }
+
+            // Details actions.
+            if (tone3000Selected >= 0 && tone3000Selected < static_cast<int>(tone3000Library.size()))
+            {
+                const AmpForgeTone3000::LibraryEntry& entry =
+                    tone3000Library[static_cast<std::size_t>(tone3000Selected)];
+                const float pad = 14.0f;
+                const float textX = g.detailX + pad;
+                const float textW = g.detailW - pad * 2.0f;
+                const float buttonH = 30.0f;
+                const float loadY = g.listY + g.listH - pad - buttonH;
+                const float pageY = loadY - 8.0f - buttonH;
+
+                if (!entry.pageUrl.empty() && inRect(textX, pageY, textW, buttonH))
+                {
+                    AmpForgeTone3000::Client::openUrl(entry.pageUrl);
+                    return;
+                }
+                if (inRect(textX, loadY, textW, buttonH))
+                {
+                    // The library's "load" is the same state write the
+                    // download path ends with, so both routes into a slot
+                    // behave identically (including the plugin's own
+                    // "keep the old model if this one fails to parse").
+                    setState(entry.kind == AmpForgeTone3000::AssetKind::Nam ? kNamModelStateKey : kCabinetIRStateKey,
+                             entry.path.c_str());
+                    tone3000DetailsNote = entry.kind == AmpForgeTone3000::AssetKind::Nam
+                        ? "Loaded into the NAM slot."
+                        : "Loaded into the Cabinet slot.";
+                    repaint();
+                    return;
+                }
+            }
+        }
+        else if (tone3000State.phase == AmpForgeTone3000::Phase::ChoosingModel)
+        {
+            const float contentX = g.boxX + 22.0f;
+            const float contentW = kTone3000BoxW - 44.0f;
+            const float listTop = g.bodyTop + 40.0f;
+            const float listH = g.bodyBottom - listTop;
+            if (inRect(g.listX, listTop, contentW, listH))
+            {
+                const int row = static_cast<int>((my - listTop + tone3000ModelScroll) / kTone3000RowH);
+                const int count = static_cast<int>(tone3000State.tone.models.size());
+                if (row >= 0 && row < count)
+                {
+                    tone3000Client.chooseModel(row);
+                    repaint();
+                    return;
+                }
+            }
+        }
+
+        // Footer buttons.
+        const std::vector<Tone3000Action> actions = tone3000Actions();
+        const std::vector<float> xs = tone3000ActionXs(actions);
+        for (std::size_t i = 0; i < actions.size(); ++i)
+        {
+            if (!inRect(xs[i], g.footerY, actions[i].width, 32.0f))
+                continue;
+
+            switch (actions[i].id)
+            {
+            case 1: // Sign out
+                tone3000Client.signOut();
+                tone3000State = tone3000Client.snapshot();
+                tone3000SeenRevision = tone3000State.revision;
+                repaint();
+                return;
+            case 2: // Open TONE3000
+                startTone3000Flow();
+                return;
+            case 3: // Cancel
+                tone3000Client.cancel();
+                repaint();
+                return;
+            case 4: // Open page again
+                tone3000Client.reopenBrowser();
+                return;
+            case 5: // Open on TONE3000
+                AmpForgeTone3000::Client::openUrl(tone3000State.tone.pageUrl);
+                return;
+            case 6: // View in library
+                tone3000Tab = 1;
+                // Same reasoning as openTone3000ForPath(): the point is to
+                // land on the file that was just saved, whatever filter was
+                // active before.
+                tone3000LibraryFilter = 0;
+                refreshTone3000Library();
+                tone3000Selected = -1;
+                for (std::size_t k = 0; k < tone3000Library.size(); ++k)
+                {
+                    if (comparablePath(tone3000Library[k].path) ==
+                        comparablePath(tone3000State.savedPath))
+                        tone3000Selected = static_cast<int>(k);
+                }
+                repaint();
+                return;
+            case 7: // Done
+            case 8: // Close
+            case 10:
+                closeTone3000();
+                return;
+            case 9: // Try again
+                startTone3000Flow();
+                return;
+            default:
+                break;
+            }
+        }
+    }
+
     // Full-screen overlay shown while the Tuner is engaged (kParamTunerOn) -
     // a big note name, a +-50 cent needle bar, and the raw Hz reading.
     // Closes on any click or Escape (see onMouse()/onKeyboard()'s gating),
@@ -4534,6 +5892,10 @@ private:
         const float y = kStatusPanelTop;
         const float h = kSidebarHeight;
 
+        // The "Details" link is only live while it is actually drawn; see
+        // onMouse()'s sidebar hit test.
+        namDetailsVisible = false;
+
         beginPath();
         rect(x - 30.0f, y - 15.0f, kSidebarWidth + 60.0f, h + 60.0f);
         fillPaint(boxGradient(x, y + 5.0f, kSidebarWidth, h, 10.0f, 14.0f,
@@ -4660,10 +6022,37 @@ private:
             text(labelX + 13.0f, rowY, fittedFilename.c_str(), nullptr);
             rowY += 19.0f;
 
+            // "Details" is the sidebar's one-click path into the library
+            // view, which doubles as a NAM/IR inspector: architecture,
+            // sample rate, modeled_by, gear and tone_type, read out of the
+            // file's own header. Measure it first so the architecture line
+            // above gets whatever width is left, rather than running under
+            // the link.
+            const char* detailsLabel = "Details";
+            fontSize(10.5f);
+            DGL_NAMESPACE::Rectangle<float> detailsBounds;
+            const float detailsW =
+                textBounds(0.0f, 0.0f, detailsLabel, nullptr, detailsBounds);
+            const float detailsGap = 12.0f;
+
             fontSize(11.0f);
             fillColor(kColorTextMuted);
-            const std::string fittedArch = truncateToFit(namArchitecture, valueX - (labelX + 13.0f));
+            const float archWidth = std::max(30.0f, valueX - (labelX + 13.0f) - detailsW - detailsGap);
+            const std::string fittedArch = truncateToFit(namArchitecture, archWidth);
             text(labelX + 13.0f, rowY, fittedArch.c_str(), nullptr);
+
+            fontSize(10.5f);
+            fillColor(kColorButtonAccent);
+            textAlign(ALIGN_RIGHT | ALIGN_MIDDLE);
+            text(valueX, rowY, detailsLabel, nullptr);
+
+            // Click target a little larger than the glyphs so it is not a
+            // pixel hunt; the link's own width plus padding either side.
+            namDetailsX = valueX - detailsW - 4.0f;
+            namDetailsY = rowY - 9.0f;
+            namDetailsW = detailsW + 8.0f;
+            namDetailsH = 18.0f;
+            namDetailsVisible = true;
         }
     }
 
@@ -5947,7 +7336,20 @@ private:
                 }
 
                 if (def.hasFileLoader)
+                {
                     drawFileLoaderButton(knobX, knobCenterY, def, knobAlpha);
+
+                    // NAM and Cabinet get the TONE3000 shortcut right next to
+                    // their file loader: "I don't have a file, get me one".
+                    if (isTone3000Slot(def))
+                    {
+                        float toneX = 0.0f, toneY = 0.0f;
+                        tone3000CardButtonRect(knobX, knobCenterY, toneX, toneY);
+                        drawTone3000CardButton(toneX, knobCenterY,
+                                               std::strcmp(def.stateKey, kNamModelStateKey) == 0,
+                                               knobAlpha);
+                    }
+                }
             }
     }
 
@@ -6254,6 +7656,31 @@ private:
     std::uint64_t updateSeenRevision = 0;
     std::uint64_t updateInstallSeenRevision = 0;
     bool updateDialogOpen = false;
+
+    // TONE3000 integration (see Tone3000.hpp). The client owns the network
+    // worker; the UI only ever reads snapshots, so opening the dialog or
+    // polling in uiIdle() never blocks a frame. `tone3000Kind` is the slot the
+    // dialog is filling, `tone3000AppliedPath` stops uiIdle() from pushing the
+    // same downloaded file into the slot twice.
+    AmpForgeTone3000::Client tone3000Client;
+    AmpForgeTone3000::Snapshot tone3000State;
+    std::uint64_t tone3000SeenRevision = 0;
+    bool tone3000Open = false;
+    int tone3000Tab = 0; // 0 = Browse, 1 = Library
+    AmpForgeTone3000::AssetKind tone3000Kind = AmpForgeTone3000::AssetKind::Nam;
+    std::vector<AmpForgeTone3000::LibraryEntry> tone3000Library;
+    int tone3000LibraryFilter = 0; // 0 = All, 1 = NAM, 2 = IR
+    int tone3000Selected = -1;
+    float tone3000LibraryScroll = 0.0f;
+    float tone3000ModelScroll = 0.0f;
+    std::string tone3000DetailsNote;
+    std::string tone3000AppliedPath;
+    std::chrono::steady_clock::time_point tone3000NextLibraryScan{};
+
+    // Hit region published by drawStatusSidebar() for its "Details" link, so
+    // the click target is exactly the text that was drawn.
+    bool namDetailsVisible = false;
+    float namDetailsX = 0.0f, namDetailsY = 0.0f, namDetailsW = 0.0f, namDetailsH = 0.0f;
 
     float saveToastAlpha = 0.0f;
     std::string saveToastText;

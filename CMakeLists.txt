@@ -13,6 +13,21 @@ cmake_minimum_required(VERSION 3.17)
 set(AMPFORGE_VERSION "0.6.0" CACHE STRING "AmpForge release version")
 project(AmpForge VERSION ${AMPFORGE_VERSION})
 
+# TONE3000 publishable key (their OAuth client_id), baked into the chain
+# plugin's UI so the NAM/Cabinet cards can open TONE3000's tone picker.
+#
+# This is a public application identifier, not a secret: TONE3000 shows it on
+# every authorize page, so shipping it in a binary is expected. The value
+# below is the community key TONE3000 publishes in their MIT-licensed
+# reference plugin for source builds and distro packages. Official AmpForge
+# releases should pass their own with
+# -DAMPFORGE_TONE3000_CLIENT_ID=t3k_pub_... (override it in CI or the
+# installer scripts), and passing an empty string turns the integration off
+# entirely. The *secret* key (t3k_cs_...) must never be used here: it is a
+# server credential and must never reach a user's machine.
+set(AMPFORGE_TONE3000_CLIENT_ID "t3k_pub_Ej7NYu-huVjA5TwLPTb_7xTblnD4ghQG"
+    CACHE STRING "TONE3000 publishable key (OAuth client_id); empty disables the integration")
+
 # core/*.hpp (shared by every plugin, including the 01-gain/02-amp/03-screamer
 # scaffolding ones that don't link nam_core and so don't otherwise get a C++
 # standard bumped onto them - see nam_core's own cxx_std_20 requirement

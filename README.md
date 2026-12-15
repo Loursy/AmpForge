@@ -448,10 +448,14 @@ link to the release page.
   release page. Run the newer `AmpForge-<version>-Setup.exe` to update (it
   replaces the plugins and the standalone in place).
 - **Plugins (VST3/CLAP/LV2) and the Windows installer** — plugins never
-  make network requests on their own. Update them by running the newer
-  installer/package, exactly like any other plugin. Re-running
-  `install.sh` (Linux/macOS) or `AmpForge-<version>-Setup.exe` (Windows)
-  replaces the old files in place.
+  make network requests on their own (the TONE3000 integration only
+  reaches the network after you click its button — see [Downloading
+  models and IRs from
+  TONE3000](#downloading-models-and-irs-from-tone3000)). Update them by
+  running the newer installer/package, exactly like any other plugin.
+  Re-running `install.sh` (Linux/macOS) or
+  `AmpForge-<version>-Setup.exe` (Windows) replaces the old files in
+  place.
 
 Every release asset also gets a `<asset>.sha256` file next to it, so a
 manual download can be verified with `sha256sum -c` (Linux),
@@ -575,7 +579,9 @@ stereo — stereo files are downmixed). Unlike custom presets, the loaded
 IR's file path *is* saved with your DAW session/project (it's DPF
 plugin state, not a parameter, but it's still real host-persisted
 state), so it survives a project reload as long as the file stays at
-the same path on disk.
+the same path on disk. The **TONE3000** button beside it can fetch an
+IR from TONE3000 instead — see [Downloading models and IRs from
+TONE3000](#downloading-models-and-irs-from-tone3000).
 
 ### Loading a NAM capture
 
@@ -596,7 +602,55 @@ button, and pick a `.nam` file. Like the Cabinet IR path above, the
 loaded model's file path is saved with your DAW session/project and
 survives a reload as long as the file stays at the same path on disk.
 The status sidebar confirms what's loaded — filename and architecture
-(WaveNet, LSTM, the A2 "SlimmableContainer" wrapper, ...).
+(WaveNet, LSTM, the A2 "SlimmableContainer" wrapper, ...). The
+**Details** link next to it opens the library view with that file
+selected, including the metadata read out of the `.nam` header.
+
+### Downloading models and IRs from TONE3000
+
+Both loader cards have a **TONE3000** button next to their file picker.
+It opens a small AmpForge dialog, then hands the actual catalog to
+[tone3000.com](https://www.tone3000.com) in your normal browser:
+sign in there if needed, pick a tone, and the matching `.nam` model or
+IR downloads into AmpForge's own library and loads straight into the
+NAM or Cabinet slot. There is no file dialog in between, and no second
+copy to manage.
+
+- **Where the files go:** `~/.config/ampforge/models/` for `.nam`
+  captures and `~/.config/ampforge/irs/` for IR WAVs. Files already
+  there (including ones you dropped in by hand) show up in the
+  dialog's **Library** tab, with a one-click **Load** button.
+- **Where the details come from:** each download also writes a small
+  `<file>.ampforge.json` sidecar next to it (tone title, creator, gear,
+  source page, model name). The Library tab combines that with the
+  `.nam` header itself — architecture, sample rate, `modeled_by`,
+  `gear`, `tone_type` — so you can tell two similar captures apart
+  without opening them elsewhere.
+- **What is sent, and when:** only when you press a TONE3000 button.
+  AmpForge never preloads, browses, or bulk-downloads the catalog in
+  the background; the whole flow is the one tone you picked, one
+  request at a time, well inside TONE3000's default rate limit.
+  Requests go through `curl`, so it must be installed and on `PATH`
+  (it ships with Windows 10+, macOS, and effectively every Linux
+  desktop). Sign-in uses OAuth 2.0 + PKCE with a loopback redirect;
+  your TONE3000 password is only ever typed into the browser, never
+  into AmpForge.
+- **Sign-in storage:** the access/refresh tokens are kept in
+  `~/.config/ampforge/tone3000.json`, readable only by your user
+  account (`0600` on Linux/macOS). **Sign out** in the dialog deletes
+  that file.
+- **A2 models:** TONE3000's picker lists A2 models by default, which is
+  what its select flow offers to native apps. AmpForge supports the
+  files it returns (A1, A2, or custom) — the picker is simply the
+  catalog's own default view.
+
+Building from source uses TONE3000's community publishable key by
+default, the same one their MIT-licensed reference plugin ships for
+source builds and distro packages. That key is a public client
+identifier, not a secret. To use your own, configure with
+`-DAMPFORGE_TONE3000_CLIENT_ID=t3k_pub_...`; passing an empty value
+builds a binary with the feature switched off. Never put TONE3000's
+secret key (`t3k_cs_...`) in a build — it is a server credential.
 
 ## Project status
 

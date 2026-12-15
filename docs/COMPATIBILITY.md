@@ -118,6 +118,12 @@ include `cabinet_ir_path`, `nam_model_path`, and the transient
 4. **File paths are references, not data.** IR/NAM paths point at files on
    the user's machine; they are not embedded in the session or preset. A
    missing file must produce a visible error, not silence.
+5. **TONE3000 downloads are just files.** They land in the user's library
+   (`~/.config/ampforge/models` / `irs`), and only the chosen path is
+   written to `nam_model_path` / `cabinet_ir_path`. The
+   `<file>.ampforge.json` sidecar feeds the library UI; it is never
+   required to open a session, and a missing sidecar must degrade to the
+   filename and the file's own header.
 
 ## Plugin identity
 
