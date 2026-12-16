@@ -184,7 +184,6 @@ static constexpr float kHeaderToggleH    = 16.0f;
 // Widened from the original 16px so the cable connector drawn in this gap
 // (see drawCableConnector()) has room to read clearly.
 static constexpr float kModuleGap        = 24.0f;
-static constexpr float kCableJackRadius  = 3.5f;
 static constexpr float kKnobRadius       = 22.0f;
 static constexpr float kKnobSpacing      = 84.0f;
 static constexpr float kKnobCenterYOffset = 50.0f; // header bottom -> knob center
@@ -803,10 +802,24 @@ protected:
                     tone3000State.savedPath != tone3000AppliedPath)
                 {
                     tone3000AppliedPath = tone3000State.savedPath;
-                    setState(tone3000State.kind == AmpForgeTone3000::AssetKind::Nam
-                                 ? kNamModelStateKey
-                                 : kCabinetIRStateKey,
-                             tone3000State.savedPath.c_str());
+                    const char* stateKey = (tone3000State.kind == AmpForgeTone3000::AssetKind::Nam)
+                                               ? kNamModelStateKey
+                                               : kCabinetIRStateKey;
+                    setState(stateKey, tone3000State.savedPath.c_str());
+
+                    // The standalone's JACK backend forwards a UI-initiated
+                    // setState() straight to the plugin without echoing it
+                    // back to the UI (DistrhoPluginJACK.cpp's setState() is
+                    // just fPlugin.setState(key, value)). Without this local
+                    // copy the card's file-loader button and the sidebar
+                    // would keep showing the old/empty slot even though the
+                    // model really did load - the "nothing happened after I
+                    // downloaded a NAM" feeling. This mirrors what DPF's own
+                    // file picker does in DistrhoUIPrivateData.hpp::
+                    // onFileSelected() (setState + stateChanged). VST3/CLAP
+                    // deliver the same key back later; stateChanged's
+                    // `changed` guard makes the second delivery a no-op.
+                    stateChanged(stateKey, tone3000State.savedPath.c_str());
 
                     if (tone3000Tab == 1)
                     {
@@ -3586,6 +3599,208 @@ private:
         restore();
     }
 
+    // The AmpForge mark: a forged-steel tile lit from below by furnace glow,
+    // with a white-hot electric guitar neck being forged on a steel anvil.
+    // The guitar says what the app is for; the anvil, quench-dark steel and
+    // flying furnace sparks say "forge" (metalwork, not a cute music icon).
+    // The previous upright guitar-on-blue tile read as a butterfly-like
+    // silhouette with a sparkle at 30px, so this mark leans on shapes that
+    // stay unambiguous when tiny: the bright tapered horn, pinched waist and
+    // flared foot of the anvil, plus the hot diagonal bar of the neck. Drawn
+    // as plain NanoVG shapes on a 30x30 grid (`s = size / 30`), so the top bar
+    // uses it at 1:1 and larger placements scale cleanly; docs/logo.svg
+    // mirrors these exact shapes and coordinates so the two never drift.
+    void drawLogoMark(float x, float y, float size)
+    {
+        const float s = size / 30.0f;
+
+        // Soft warm furnace glow behind the tile so it lifts off the dark top
+        // bar (this is a glow, not a sparkle - no star shapes anywhere).
+        beginPath();
+        rect(x - 6.0f * s, y - 4.0f * s, size + 12.0f * s, size + 14.0f * s);
+        fillPaint(boxGradient(x, y + 2.0f * s, size, size, 7.0f * s, 11.0f * s,
+                              Color(255, 138, 42, 0.32f), Color(255, 138, 42, 0.0f)));
+        fill();
+        closePath();
+
+        // Tile: dark forged steel, then a radial ember glow rising from the
+        // bottom edge as if the anvil sat in front of an open furnace.
+        beginPath();
+        roundedRect(x, y, size, size, 8.0f * s);
+        fillPaint(linearGradient(x, y, x + size, y + size,
+                                  Color(74, 88, 112), Color(11, 14, 20)));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(x, y, size, size, 8.0f * s);
+        fillPaint(radialGradient(x + 15.0f * s, y + 27.6f * s, 0.0f, 23.4f * s,
+                                  Color(255, 170, 63, 0.66f), Color(255, 74, 18, 0.0f)));
+        fill();
+        closePath();
+        // Hairline rim: cool steel top edge, warm glow at the foot.
+        beginPath();
+        roundedRect(x, y, size, size, 8.0f * s);
+        strokeWidth(0.8f * s);
+        strokeColor(Color(236, 242, 255, 0.30f));
+        stroke();
+        closePath();
+
+        // Glowing guitar neck rising out of the anvil (drawn first so the
+        // anvil overlaps its buried base). The whole group is translated to
+        // the anvil's top face, leaned 19 degrees right and scaled 0.8; local
+        // coordinates run y-down, with the neck along x=0 and the swept
+        // 6-in-line headstock at negative y.
+        save();
+        translate(x + 14.7f * s, y + 18.9f * s);
+        rotate(0.33161256f); // 19 degrees
+        scale(0.8f * s, 0.8f * s);
+
+        // Halo: NanoVG has no blur filter, so the bloom around the hot metal
+        // is faked with translucent orange copies behind the neck and
+        // headstock. The headstock outline is repeated below for the crisp
+        // fill too.
+        beginPath();
+        roundedRect(-1.05f, -14.1f, 2.1f, 15.0f, 0.45f);
+        strokeWidth(2.8f);
+        strokeColor(Color(255, 138, 31, 0.20f));
+        stroke();
+        closePath();
+        beginPath();
+        moveTo(-1.05f, -13.4f);
+        lineTo(-2.0f, -13.95f);
+        bezierTo(-2.35f, -14.95f, -2.1f, -16.25f, -1.3f, -17.15f);
+        bezierTo(-0.55f, -17.95f, 0.55f, -18.25f, 1.6f, -17.95f);
+        bezierTo(2.8f, -17.6f, 3.95f, -16.95f, 4.15f, -16.05f);
+        bezierTo(4.3f, -15.3f, 3.6f, -14.75f, 2.55f, -14.5f);
+        bezierTo(1.85f, -14.33f, 1.35f, -13.88f, 0.85f, -13.4f);
+        closePath();
+        fillColor(Color(255, 138, 31, 0.24f));
+        fill();
+        strokeWidth(1.6f);
+        strokeColor(Color(255, 138, 31, 0.18f));
+        stroke();
+        closePath();
+
+        // The hot metal gradient runs white-yellow at the buried base of the
+        // neck (closest to the forge) through amber to orange at the tip.
+        const Paint hotMetal = linearGradient(0.0f, 0.9f, 0.0f, -18.25f,
+                                              Color(255, 243, 196), Color(255, 106, 26));
+
+        // Neck bar.
+        beginPath();
+        roundedRect(-1.05f, -14.1f, 2.1f, 15.0f, 0.45f);
+        fillPaint(hotMetal);
+        fill();
+        closePath();
+
+        // Headstock: the slim, asymmetric 6-in-line paddle of a Strat-style
+        // electric guitar, sweeping out to the right of the neck and curling
+        // back at the tip. Wider than the neck so it reads as a guitar part
+        // and not a match head at 30px.
+        beginPath();
+        moveTo(-1.05f, -13.4f);
+        lineTo(-2.0f, -13.95f);
+        bezierTo(-2.35f, -14.95f, -2.1f, -16.25f, -1.3f, -17.15f);
+        bezierTo(-0.55f, -17.95f, 0.55f, -18.25f, 1.6f, -17.95f);
+        bezierTo(2.8f, -17.6f, 3.95f, -16.95f, 4.15f, -16.05f);
+        bezierTo(4.3f, -15.3f, 3.6f, -14.75f, 2.55f, -14.5f);
+        bezierTo(1.85f, -14.33f, 1.35f, -13.88f, 0.85f, -13.4f);
+        closePath();
+        fillPaint(hotMetal);
+        fill();
+        closePath();
+
+        // Three tuning-peg studs along the headstock's outer edge and five
+        // fret lines across the neck - the details that make the glowing bar
+        // unmistakably a guitar neck even at small sizes.
+        const float pegPos[3][2] = {{0.1f, -16.9f}, {1.35f, -17.25f}, {2.7f, -16.75f}};
+        for (const auto& peg : pegPos)
+        {
+            beginPath();
+            circle(peg[0], peg[1], 0.42f);
+            fillColor(Color(90, 37, 8, 0.90f));
+            fill();
+            closePath();
+        }
+        for (float fretY : {-12.2f, -9.9f, -7.6f, -5.3f, -3.0f})
+        {
+            beginPath();
+            rect(-1.05f, fretY, 2.1f, 0.42f);
+            fillColor(Color(58, 28, 8, 0.86f));
+            fill();
+            closePath();
+        }
+        restore();
+
+        // The anvil: bright steel top with a long left horn, heel step at the
+        // right, arched waist and flared base. Drawn after the neck so the
+        // hot base disappears into the anvil face.
+        save();
+        translate(x + 0.35f * s, y + 0.15f * s);
+        scale(s, s);
+        beginPath();
+        moveTo(2.0f, 18.5f);
+        bezierTo(3.0f, 17.75f, 4.6f, 17.45f, 6.6f, 17.45f);
+        lineTo(23.6f, 17.45f);
+        bezierTo(25.0f, 17.45f, 25.9f, 18.05f, 25.9f, 18.85f);
+        bezierTo(25.9f, 19.6f, 25.2f, 20.05f, 24.0f, 20.05f);
+        lineTo(21.3f, 20.05f);
+        bezierTo(19.9f, 20.2f, 19.35f, 20.95f, 19.35f, 21.95f);
+        bezierTo(19.35f, 22.95f, 20.1f, 23.4f, 22.2f, 23.75f);
+        lineTo(23.8f, 23.98f);
+        bezierTo(25.0f, 24.16f, 25.65f, 24.85f, 25.65f, 25.68f);
+        bezierTo(25.65f, 26.55f, 25.05f, 27.08f, 24.05f, 27.08f);
+        lineTo(7.45f, 27.08f);
+        bezierTo(6.55f, 27.08f, 5.98f, 26.58f, 5.98f, 25.74f);
+        bezierTo(5.98f, 24.9f, 6.6f, 24.22f, 7.85f, 24.02f);
+        lineTo(9.6f, 23.75f);
+        bezierTo(11.65f, 23.4f, 12.4f, 22.95f, 12.4f, 21.95f);
+        bezierTo(12.4f, 20.95f, 11.85f, 20.2f, 10.45f, 20.05f);
+        lineTo(7.0f, 19.72f);
+        bezierTo(4.7f, 19.5f, 2.25f, 19.25f, 2.0f, 18.5f);
+        closePath();
+        fillPaint(linearGradient(0.0f, 17.45f, 0.0f, 27.08f,
+                                  Color(246, 249, 255), Color(79, 92, 116)));
+        fill();
+        closePath();
+
+        // Warm bounce light on the anvil's top face under the hot neck, so
+        // the metal looks lit by the forge rather than pasted on top of it.
+        save();
+        translate(14.6f, 18.05f);
+        scale(1.0f, 0.72f / 4.4f);
+        beginPath();
+        circle(0.0f, 0.0f, 4.4f);
+        fillPaint(radialGradient(0.0f, 0.0f, 0.0f, 4.4f,
+                                  Color(255, 178, 70, 0.72f), Color(255, 154, 46, 0.0f)));
+        fill();
+        closePath();
+        restore();
+        restore();
+
+        // Flying furnace sparks (short round-capped strokes, not decorative
+        // sparkles): hammer-scale embers thrown up-left from the hot metal.
+        const float sparkWidths[4] = {0.85f, 0.72f, 0.60f, 0.55f};
+        const Color sparkColors[4] = {Color(255, 193, 77), Color(255, 150, 54),
+                                      Color(255, 210, 122), Color(255, 122, 26)};
+        const float sparks[4][4] = {{9.2f, 10.4f, 11.4f, 8.8f},
+                                    {7.4f, 13.8f, 8.3f, 11.5f},
+                                    {11.2f, 13.2f, 12.0f, 11.5f},
+                                    {6.0f, 8.6f, 7.4f, 7.6f}};
+        lineCap(ROUND);
+        for (int i = 0; i < 4; ++i)
+        {
+            beginPath();
+            moveTo(x + sparks[i][0] * s, y + sparks[i][1] * s);
+            lineTo(x + sparks[i][2] * s, y + sparks[i][3] * s);
+            strokeWidth(sparkWidths[i] * s);
+            strokeColor(sparkColors[i]);
+            stroke();
+            closePath();
+        }
+        lineCap(BUTT);
+    }
+
     void drawTopBar(float width)
     {
         beginPath();
@@ -3594,38 +3809,47 @@ private:
         fill();
         closePath();
 
-        // A thin glowing accent line under the top bar - a bit of brand
-        // identity, and a visual anchor separating chrome from content.
+        // A hairline accent gradient under the top bar (blue on the left,
+        // fading through indigo) with a restrained glow - separates chrome
+        // from content without the old full-width bright blue stripe.
         beginPath();
-        rect(0.0f, kTopBarHeight - 2.0f, width, 2.0f);
-        fillColor(kColorButtonAccent.withAlpha(0.9f));
+        rect(0.0f, kTopBarHeight - 1.5f, width, 1.5f);
+        fillPaint(linearGradient(0.0f, 0.0f, width, 0.0f,
+                                  kColorButtonAccent.withAlpha(0.78f),
+                                  Color(120, 100, 245, 0.26f)));
         fill();
         closePath();
         beginPath();
-        rect(0.0f, kTopBarHeight - 2.0f, width, 16.0f);
-        fillPaint(boxGradient(0.0f, kTopBarHeight - 2.0f, width, 4.0f, 0.0f, 10.0f,
-                               kColorButtonAccent.withAlpha(0.35f), kColorButtonAccent.withAlpha(0.0f)));
+        rect(0.0f, kTopBarHeight - 1.5f, width, 12.0f);
+        fillPaint(boxGradient(0.0f, kTopBarHeight - 1.5f, width, 2.0f, 0.0f, 9.0f,
+                               kColorButtonAccent.withAlpha(0.16f), kColorButtonAccent.withAlpha(0.0f)));
         fill();
         closePath();
 
-        const float logoSize = 30.0f, logoX = 16.0f, logoY = (kTopBarHeight - logoSize) * 0.5f;
-        beginPath();
-        roundedRect(logoX, logoY, logoSize, logoSize, 7.0f);
-        fillPaint(linearGradient(logoX, logoY, logoX, logoY + logoSize,
-                                  Color(kColorButtonAccent, Color(255, 255, 255), 0.25f),
-                                  Color(kColorButtonAccent, Color(0, 0, 0), 0.15f)));
-        fill();
-        closePath();
-        fontSize(15.0f);
-        fillColor(kColorTextDark);
-        textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
-        text(logoX + logoSize * 0.5f, logoY + logoSize * 0.5f + 1.0f, "AF", nullptr);
+        const float logoSize = 30.0f, logoX = 15.0f, logoY = (kTopBarHeight - logoSize) * 0.5f;
+        drawLogoMark(logoX, logoY, logoSize);
 
+        // Two-tone wordmark: "Amp" in near-white, "Forge" in hot amber -
+        // the same molten-metal hue as the glowing neck in the mark, which
+        // ties the name to the forge theme instead of the old blue. Each
+        // half is stamped twice with a sub-pixel offset so the single-weight
+        // UI font reads as semibold without needing a second font face
+        // bundled just for the brand. "Amp" is measured so the split lands at
+        // the same spot on every font backend.
         fontSize(19.0f);
-        fillColor(kColorTextPrimary);
         textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
-        textLetterSpacing(0.6f);
-        text(logoX + logoSize + 12.0f, kTopBarHeight * 0.5f, "AmpForge", nullptr);
+        textLetterSpacing(0.4f);
+        DGL_NAMESPACE::Rectangle<float> ampBounds;
+        const float ampW = textBounds(0.0f, 0.0f, "Amp", nullptr, ampBounds);
+        const float wordX = logoX + logoSize + 11.0f;
+        const float wordY = kTopBarHeight * 0.5f;
+        fillColor(Color(240, 243, 250));
+        text(wordX, wordY, "Amp", nullptr);
+        text(wordX + 0.5f, wordY, "Amp", nullptr);
+        fillColor(Color(255, 180, 84));
+        const float forgeX = wordX + ampW + 0.4f;
+        text(forgeX, wordY, "Forge", nullptr);
+        text(forgeX + 0.5f, wordY, "Forge", nullptr);
         textLetterSpacing(0.0f);
 
         // Standalone only: the audio settings panel used to be invisible -
@@ -4541,35 +4765,77 @@ private:
         closePath();
     }
 
-    // The card-level entry point. Kept visually distinct from the neutral
-    // file-loader button: this one is the "go get something new" action, and
-    // it lights up while a download for this slot is running.
+    // Small four-point sparkle used as the TONE3000 pill's icon - it reads
+    // as "fetch something new" without needing a second toolbar icon.
+    void drawSparkIcon(float cx, float cy, float r, const Color& color, float alpha)
+    {
+        const float inner = r * 0.36f;
+        beginPath();
+        for (int i = 0; i < 8; ++i)
+        {
+            const float angle = -static_cast<float>(M_PI) * 0.5f +
+                                static_cast<float>(i) * static_cast<float>(M_PI) * 0.25f;
+            const float radius = (i % 2 == 0) ? r : inner;
+            const float px = cx + std::cos(angle) * radius;
+            const float py = cy + std::sin(angle) * radius;
+            if (i == 0)
+                moveTo(px, py);
+            else
+                lineTo(px, py);
+        }
+        closePath();
+        fillColor(color.withAlpha(alpha));
+        fill();
+        closePath();
+    }
+
+    // The card-level entry point. Kept visibly lighter than the file-loader
+    // chip: a ghost-accent pill with a hairline accent rim, a small sparkle
+    // and an accent-colored label. The old solid blue gradient shouted as a
+    // second primary button next to the loader; this reads as a quiet
+    // "go get a file" shortcut that only brightens while a download for this
+    // slot is actually running.
     void drawTone3000CardButton(float x, float centerY, bool nam, float alpha)
     {
         const float y = centerY - kFileLoaderH * 0.5f;
+        const float w = kTone3000CardButtonW;
         const bool busy = tone3000Client.busy() && tone3000State.kind ==
                               (nam ? AmpForgeTone3000::AssetKind::Nam : AmpForgeTone3000::AssetKind::Ir);
+        const Color accentLight = Color(kColorButtonAccent, Color(255, 255, 255), 0.28f);
+
+        save();
+        globalAlpha(alpha);
 
         beginPath();
-        roundedRect(x, y, kTone3000CardButtonW, kFileLoaderH, 5.0f);
+        roundedRect(x, y, w, kFileLoaderH, kFileLoaderH * 0.5f);
         fillPaint(linearGradient(x, y, x, y + kFileLoaderH,
-                                 Color(kColorButtonAccent, Color(255, 255, 255), 0.30f).withAlpha(alpha),
-                                 Color(kColorButtonAccent, Color(0, 0, 0), 0.10f).withAlpha(alpha)));
+                                  kColorButtonAccent.withAlpha(busy ? 0.22f : 0.13f),
+                                  kColorButtonAccent.withAlpha(busy ? 0.12f : 0.06f)));
         fill();
         closePath();
         beginPath();
-        roundedRect(x, y, kTone3000CardButtonW, kFileLoaderH, 5.0f);
+        roundedRect(x, y, w, kFileLoaderH, kFileLoaderH * 0.5f);
         strokeWidth(1.0f);
-        strokeColor(Color(255, 255, 255, busy ? 0.45f : 0.18f).withAlpha(alpha));
+        strokeColor(accentLight.withAlpha(busy ? 0.85f : 0.42f));
         stroke();
         closePath();
 
-        fontSize(11.0f);
-        fillColor(kColorTextDark.withAlpha(alpha));
+        // Sparkle + label, optically centered as one group. Offsets are
+        // nudged a little for the wider busy label ("TONE3000...") so it
+        // stays clear of the sparkle and inside the pill.
+        const float cx = x + w * 0.5f;
+        const float iconX = cx - (busy ? 38.0f : 32.0f);
+        const float labelX = cx + (busy ? 7.0f : 6.0f);
+        drawSparkIcon(iconX, centerY, 4.6f, accentLight, busy ? 0.75f : 1.0f);
+
+        fontSize(10.5f);
+        fillColor(accentLight);
         textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
         textLetterSpacing(0.6f);
-        text(x + kTone3000CardButtonW * 0.5f, y + kFileLoaderH * 0.5f, busy ? "TONE3000..." : "TONE3000", nullptr);
+        text(labelX, centerY, busy ? "TONE3000..." : "TONE3000", nullptr);
         textLetterSpacing(0.0f);
+
+        restore();
     }
 
     static void tone3000CardButtonRect(float fileLoaderX, float centerY, float& x, float& y)
@@ -5112,37 +5378,96 @@ private:
         {
             const float cx = g.boxX + kTone3000BoxW * 0.5f;
 
+            // Success check with a soft halo - the first thing the eye
+            // should hit after the dialog changes from "Downloading" to
+            // "Done". Bigger than the old 20px ring so the state change is
+            // unmistakable even if the dialog was in the background.
             beginPath();
-            circle(cx, g.bodyTop + 46.0f, 20.0f);
-            fillColor(kColorOn.withAlpha(0.16f));
+            circle(cx, g.bodyTop + 40.0f, 30.0f);
+            fillPaint(radialGradient(cx, g.bodyTop + 40.0f, 10.0f, 30.0f,
+                                     kColorOn.withAlpha(0.22f), kColorOn.withAlpha(0.0f)));
             fill();
             closePath();
             beginPath();
-            circle(cx, g.bodyTop + 46.0f, 20.0f);
-            strokeWidth(1.5f);
-            strokeColor(kColorOn.withAlpha(0.7f));
-            stroke();
+            circle(cx, g.bodyTop + 40.0f, 21.0f);
+            fillPaint(linearGradient(cx, g.bodyTop + 19.0f, cx, g.bodyTop + 61.0f,
+                                      kColorOn.withAlpha(0.30f), kColorOn.withAlpha(0.12f)));
+            fill();
             closePath();
             beginPath();
-            moveTo(cx - 8.0f, g.bodyTop + 46.0f);
-            lineTo(cx - 2.0f, g.bodyTop + 52.0f);
-            lineTo(cx + 9.0f, g.bodyTop + 39.0f);
-            strokeWidth(2.5f);
-            strokeColor(kColorOn);
+            circle(cx, g.bodyTop + 40.0f, 21.0f);
+            strokeWidth(1.5f);
+            strokeColor(kColorOn.withAlpha(0.85f));
+            stroke();
+            closePath();
+            lineCap(ROUND);
+            beginPath();
+            moveTo(cx - 8.5f, g.bodyTop + 40.5f);
+            lineTo(cx - 2.5f, g.bodyTop + 46.5f);
+            lineTo(cx + 9.0f, g.bodyTop + 33.5f);
+            strokeWidth(2.8f);
+            strokeColor(Color(kColorOn, Color(255, 255, 255), 0.25f));
+            stroke();
+            closePath();
+            lineCap(BUTT);
+
+            const std::string heading = tone3000State.status.empty()
+                ? std::string("Download complete.")
+                : tone3000State.status;
+            fontSize(16.0f);
+            fillColor(Color(kColorOn, Color(255, 255, 255), 0.18f));
+            textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+            text(cx, g.bodyTop + 80.0f, heading.c_str(), nullptr);
+
+            // Say plainly that this was not just a download - the model/IR
+            // is already live in the chain. This is the sentence that
+            // answers "did anything actually happen?".
+            const std::string activeLine = std::string("Now active in the ") + tone3000SlotName() +
+                                           " slot - no extra step needed.";
+            fontSize(11.0f);
+            fillColor(kColorTextMuted);
+            text(cx, g.bodyTop + 102.0f, truncateToFit(activeLine, contentW).c_str(), nullptr);
+
+            // Receipt card: tone, model and the saved file grouped in one
+            // quiet panel so the result looks finished rather than like a
+            // few loose lines floating in the dialog.
+            const float panelX = g.boxX + 40.0f;
+            const float panelW = kTone3000BoxW - 80.0f;
+            const float panelY = g.bodyTop + 124.0f;
+            const float panelH = g.bodyBottom - 16.0f - panelY;
+            beginPath();
+            roundedRect(panelX, panelY, panelW, panelH, 10.0f);
+            fillPaint(linearGradient(panelX, panelY, panelX, panelY + panelH,
+                                      Color(255, 255, 255, 0.045f), Color(0, 0, 0, 0.10f)));
+            fill();
+            closePath();
+            beginPath();
+            roundedRect(panelX, panelY, panelW, panelH, 10.0f);
+            strokeWidth(1.0f);
+            strokeColor(kColorOn.withAlpha(0.22f));
             stroke();
             closePath();
 
-            fontSize(15.0f);
-            fillColor(kColorOn);
-            textAlign(ALIGN_CENTER | ALIGN_TOP);
-            text(cx, g.bodyTop + 78.0f, tone3000State.status.c_str(), nullptr);
+            const float innerX = panelX + 18.0f;
+            const float innerW = panelW - 36.0f;
+            const float innerCx = panelX + panelW * 0.5f;
 
             const std::string title = tone3000State.tone.title.empty()
-                ? std::string("Downloaded")
+                ? std::string("Downloaded model")
                 : tone3000State.tone.title;
-            fontSize(12.5f);
+            fontSize(13.0f);
             fillColor(kColorTextPrimary);
-            text(cx, g.bodyTop + 106.0f, truncateToFit(title, contentW).c_str(), nullptr);
+            textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+            text(innerCx, panelY + 24.0f, truncateToFit(title, innerW).c_str(), nullptr);
+
+            float nextY = panelY + 48.0f;
+            if (!tone3000State.tone.creator.empty())
+            {
+                fontSize(10.5f);
+                fillColor(kColorTextMuted);
+                text(innerCx, panelY + 43.0f, truncateToFit(tone3000State.tone.creator, innerW).c_str(), nullptr);
+                nextY = panelY + 57.0f;
+            }
 
             std::string modelName;
             if (tone3000State.chosenModel >= 0 &&
@@ -5152,14 +5477,32 @@ private:
             {
                 fontSize(10.5f);
                 fillColor(kColorTextMuted);
-                text(cx, g.bodyTop + 126.0f, truncateToFit(modelName, contentW).c_str(), nullptr);
+                textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+                text(innerCx, nextY, truncateToFit(modelName, innerW).c_str(), nullptr);
+                nextY += 16.0f;
             }
 
-            fontSize(10.5f);
-            fillColor(kColorTextMuted.withAlpha(0.8f));
-            const std::string saved = "Saved to your library as " +
-                std::filesystem::path(tone3000State.savedPath).filename().string();
-            text(cx, g.bodyBottom - 26.0f, truncateToFit(saved, contentW).c_str(), nullptr);
+            // Divider, then the saved-file caption + filename.
+            const float dividerY = std::max(nextY + 6.0f, panelY + panelH - 62.0f);
+            beginPath();
+            moveTo(innerX, dividerY);
+            lineTo(innerX + innerW, dividerY);
+            strokeWidth(1.0f);
+            strokeColor(Color(255, 255, 255, 0.07f));
+            stroke();
+            closePath();
+
+            const std::string savedName = std::filesystem::path(tone3000State.savedPath).filename().string();
+            fontSize(9.5f);
+            fillColor(kColorTextMuted.withAlpha(0.85f));
+            textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+            textLetterSpacing(0.6f);
+            text(innerCx, dividerY + 16.0f, "SAVED TO YOUR LIBRARY", nullptr);
+            textLetterSpacing(0.0f);
+
+            fontSize(11.5f);
+            fillColor(kColorTextPrimary);
+            text(innerCx, dividerY + 35.0f, truncateToFit(savedName, innerW).c_str(), nullptr);
             break;
         }
 
@@ -5202,7 +5545,9 @@ private:
             if (tone3000Library.empty())
             {
                 const std::vector<std::string> emptyLines = wrapTextLines(
-                    "Your library is empty. Browse TONE3000 to add a NAM model or an IR.", g.listW - 8.0f);
+                    "No models or IRs found yet. Browse TONE3000 to add one, or keep .nam files "
+                    "in Desktop, Documents, Downloads or Music - they show up here automatically.",
+                    g.listW - 8.0f);
                 drawWrappedText(g.listX + 4.0f, g.listY + 24.0f, emptyLines, 16.0f);
             }
             else
@@ -5245,7 +5590,9 @@ private:
                 text(g.listX + 10.0f, rowY + 15.0f, truncateToFit(entry.title, g.listW - 52.0f).c_str(), nullptr);
 
                 std::string meta;
-                if (entry.kind == AmpForgeTone3000::AssetKind::Nam)
+                if (entry.local)
+                    meta = "On this PC";
+                else if (entry.kind == AmpForgeTone3000::AssetKind::Nam)
                     meta = "NAM";
                 else
                     meta = "IR";
@@ -5296,7 +5643,8 @@ private:
             fillColor(kColorTextMuted);
             textAlign(ALIGN_LEFT | ALIGN_TOP);
             const std::vector<std::string> placeholder = tone3000Library.empty()
-                ? wrapTextLines("Downloaded models and IRs show up here, with their details.", textW)
+                ? wrapTextLines("Downloaded models, IRs and .nam files from your Desktop, Documents, "
+                                "Downloads or Music folders show up here, with their details.", textW)
                 : wrapTextLines("Select a file to see its details.", textW);
             drawWrappedText(textX, g.listY + 20.0f, placeholder, 16.0f);
             return;
@@ -5352,6 +5700,7 @@ private:
                 std::snprintf(sizeText, sizeof(sizeText), "%.0f KB", static_cast<double>(entry.bytes) / 1024.0);
             detailRow("File size", sizeText);
         }
+        detailRow("Source", entry.local ? "On this PC" : "TONE3000");
         if (!entry.namModeledBy.empty())
             detailRow("Modeled by", entry.namModeledBy);
         if (!entry.namGear.empty())
@@ -5359,7 +5708,7 @@ private:
         if (!entry.namToneType.empty())
             detailRow("Tone type", entry.namToneType);
         if (!entry.addedAt.empty())
-            detailRow("Added", entry.addedAt);
+            detailRow(entry.local ? "Modified" : "Added", entry.addedAt);
 
         detailRow("File", std::filesystem::path(entry.path).filename().string());
 
@@ -5432,14 +5781,25 @@ private:
 
             if (inRect(g.boxX + kTone3000BoxW - 22.0f - 116.0f, g.bodyTop, 116.0f, 26.0f))
             {
-                // Open the folder the row under the cursor lives in, when
-                // there is one; otherwise fall back to the active filter so
-                // "All" still has a predictable meaning (NAM first).
+                // With a row selected, "Open folder" reveals *that* file's
+                // own folder - for a NAM already on the PC that's wherever the
+                // user keeps it (e.g. Desktop\NAM TONLARI), not the TONE3000
+                // download folder, which would just be confusing. With nothing
+                // selected it falls back to the TONE3000 folder for the active
+                // filter, so "All" still has a predictable meaning (NAM first).
+                if (tone3000Selected >= 0 && tone3000Selected < static_cast<int>(tone3000Library.size()))
+                {
+                    const std::filesystem::path parent =
+                        std::filesystem::path(tone3000Library[static_cast<std::size_t>(tone3000Selected)].path).parent_path();
+                    if (!parent.empty())
+                    {
+                        AmpForgeTone3000::Client::openFolderPath(parent.string());
+                        return;
+                    }
+                }
                 AmpForgeTone3000::AssetKind folderKind =
                     (tone3000LibraryFilter == 2) ? AmpForgeTone3000::AssetKind::Ir
                                                  : AmpForgeTone3000::AssetKind::Nam;
-                if (tone3000Selected >= 0 && tone3000Selected < static_cast<int>(tone3000Library.size()))
-                    folderKind = tone3000Library[static_cast<std::size_t>(tone3000Selected)].kind;
                 AmpForgeTone3000::Client::openLibraryFolder(folderKind);
                 return;
             }
@@ -5481,8 +5841,15 @@ private:
                     // download path ends with, so both routes into a slot
                     // behave identically (including the plugin's own
                     // "keep the old model if this one fails to parse").
-                    setState(entry.kind == AmpForgeTone3000::AssetKind::Nam ? kNamModelStateKey : kCabinetIRStateKey,
-                             entry.path.c_str());
+                    // stateChanged() is called locally for the same reason as
+                    // the Done handler in uiIdle(): JACK standalone doesn't
+                    // echo UI setState() back, and the card + sidebar must
+                    // reflect the newly loaded file immediately.
+                    const char* stateKey = (entry.kind == AmpForgeTone3000::AssetKind::Nam)
+                                               ? kNamModelStateKey
+                                               : kCabinetIRStateKey;
+                    setState(stateKey, entry.path.c_str());
+                    stateChanged(stateKey, entry.path.c_str());
                     tone3000DetailsNote = entry.kind == AmpForgeTone3000::AssetKind::Nam
                         ? "Loaded into the NAM slot."
                         : "Loaded into the Cabinet slot.";
@@ -5708,15 +6075,31 @@ private:
             {
                 beginPath();
                 rect(0.0f, itemY, kPaletteWidth, kPaletteItemH);
-                fillPaint(radialGradient(24.0f, itemY + kPaletteItemH * 0.5f, 2.0f, 30.0f,
-                                          accent.withAlpha(0.25f), accent.withAlpha(0.0f)));
+                fillPaint(radialGradient(22.0f, itemY + kPaletteItemH * 0.5f, 2.0f, 28.0f,
+                                          accent.withAlpha(0.16f), accent.withAlpha(0.0f)));
                 fill();
                 closePath();
 
+                // Translucent accent pill: a soft tinted plate, a hairline
+                // accent border and a small accent rail on the left edge.
+                // The old solid accent gradient forced dark text and turned
+                // the palette into a stack of loud color bars; this keeps
+                // the accent as a cue while the label stays light.
                 beginPath();
-                roundedRect(6.0f, itemY + 3.0f, kPaletteWidth - 12.0f, kPaletteItemH - 6.0f, 6.0f);
+                roundedRect(6.0f, itemY + 3.0f, kPaletteWidth - 12.0f, kPaletteItemH - 6.0f, 7.0f);
                 fillPaint(linearGradient(6.0f, itemY + 3.0f, 6.0f, itemY + kPaletteItemH - 3.0f,
-                                          Color(accent, Color(255, 255, 255), 0.22f), accent));
+                                          accent.withAlpha(0.24f), accent.withAlpha(0.10f)));
+                fill();
+                closePath();
+                beginPath();
+                roundedRect(6.0f, itemY + 3.0f, kPaletteWidth - 12.0f, kPaletteItemH - 6.0f, 7.0f);
+                strokeWidth(1.0f);
+                strokeColor(accent.withAlpha(0.55f));
+                stroke();
+                closePath();
+                beginPath();
+                roundedRect(8.0f, itemY + kPaletteItemH * 0.5f - 8.0f, 3.0f, 16.0f, 1.5f);
+                fillColor(accent);
                 fill();
                 closePath();
             }
@@ -5736,7 +6119,7 @@ private:
                           isActive ? Color(accent, Color(255, 255, 255), 0.3f) : kColorOff, 1.0f);
 
             fontSize(14.0f);
-            fillColor(isBeingDragged ? kColorTextMuted : (isActive ? kColorTextDark : kColorTextMuted));
+            fillColor(isBeingDragged ? kColorTextMuted : (isActive ? kColorTextPrimary : kColorTextMuted));
             textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
             text(42.0f, itemY + kPaletteItemH * 0.5f, kPedalDefs[i].name, nullptr);
         }
@@ -5785,18 +6168,32 @@ private:
         fill();
         closePath();
 
+        // Dark tinted card with an accent rim and rail - the same language
+        // as the active palette row and the card headers, so what follows
+        // the cursor looks like a preview of where it will land.
         beginPath();
-        roundedRect(gx, gy, ghostW, ghostH, 8.0f);
+        roundedRect(gx, gy, ghostW, ghostH, 9.0f);
         fillPaint(linearGradient(gx, gy, gx, gy + ghostH,
-                                  Color(def.accent, Color(255, 255, 255), 0.2f).withAlpha(0.92f),
-                                  def.accent.withAlpha(0.92f)));
+                                  Color(def.accent, Color(32, 32, 40), 0.68f).withAlpha(0.96f),
+                                  Color(def.accent, Color(20, 20, 26), 0.80f).withAlpha(0.96f)));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(gx, gy, ghostW, ghostH, 9.0f);
+        strokeWidth(1.2f);
+        strokeColor(Color(def.accent, Color(255, 255, 255), 0.2f).withAlpha(0.75f));
+        stroke();
+        closePath();
+        beginPath();
+        roundedRect(gx + 10.0f, gy + ghostH * 0.5f - 10.0f, 3.0f, 20.0f, 1.5f);
+        fillColor(def.accent);
         fill();
         closePath();
 
         fontSize(14.0f);
-        fillColor(kColorTextDark);
+        fillColor(kColorTextPrimary);
         textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
-        text(gx + ghostW * 0.5f, gy + ghostH * 0.5f, def.name, nullptr);
+        text(gx + ghostW * 0.5f + 4.0f, gy + ghostH * 0.5f, def.name, nullptr);
     }
 
     void drawRack(float width, float height)
@@ -5812,18 +6209,17 @@ private:
         // visually draw above where the rack starts.
         scissor(kModuleLeft - 10.0f, kPedalRackTop, moduleW + 20.0f, height - kPedalRackTop);
 
-        // Signal-flow cable, one segment per gap - starts from a fixed
-        // entry jack right where the guitar signal enters the rack (the
-        // Input trim itself now lives in the sidebar - see
-        // drawInputPanel() - so this is just the visual "signal starts
-        // here" stub), then from whatever card was drawn last. Lit in
-        // that card's own accent color while it's actually processing the
-        // signal, dimmed to neutral gray while bypassed (audio still
-        // passes through when bypassed in this codebase, just unprocessed
-        // - see drawCableConnector()'s comment).
+        // Signal-flow patch cable, one segment per gap between adjacent
+        // cards. Every link is the same sober black rubber cable (the user
+        // asked for one uniform black cable rather than a different accent
+        // color per gap - the colored per-pedal hooks looked like stray
+        // squiggles instead of a chain). The cable doesn't change color when
+        // a pedal is bypassed: audio still passes through unprocessed in
+        // this codebase, so the link stays visually intact and the card's
+        // own switch/LED carries the bypass state. See drawCableConnector().
         float prevBottomY = kRackTop;
-        Color prevColor = kColorInputAccent;
-        bool prevLit = true;
+        bool hasPrevCard = false;
+        int linkIndex = 0;
 
         for (int pedalIndex : order)
         {
@@ -5837,14 +6233,19 @@ private:
                 continue;
 
             const PedalDef& def = kPedalDefs[pedalIndex];
-            drawCableConnector(kModuleLeft + moduleW * 0.5f, prevBottomY, y, prevColor, prevLit, moduleAlpha[pedalIndex]);
+            // Patch cable from the previous card's bottom edge to this
+            // card's top edge. The first visible card is the head of the
+            // chain, so nothing is drawn above it - a connector hanging off
+            // the rack's top edge only looked like a stray arrow pinned to
+            // the header when the rack was scrolled.
+            if (hasPrevCard)
+                drawCableConnector(kModuleLeft + moduleW * 0.5f, prevBottomY, y,
+                                   moduleAlpha[pedalIndex], (linkIndex++ % 2) == 1);
 
             drawModuleCard(pedalIndex, y, moduleW);
 
-            const bool isBypassed = (def.bypassParam >= 0) && (paramValues[def.bypassParam] > 0.5f);
             prevBottomY = y + moduleH;
-            prevColor = def.accent;
-            prevLit = !isBypassed;
+            hasPrevCard = true;
 
             y += moduleH + kModuleGap;
         }
@@ -5917,9 +6318,12 @@ private:
         stroke();
         closePath();
 
+        // Same dark-tinted header language as the pedal cards: steel-tinted
+        // plate, light title, hairline bottom edge. The old light band made
+        // the sidebar look like a leftover from a different UI.
         const Paint headerGrad = linearGradient(x, y, x, y + kModuleHeaderH,
-                                                  Color(kColorInputAccent, Color(255, 255, 255), 0.3f),
-                                                  Color(kColorInputAccent, Color(0, 0, 0), 0.1f));
+                                                  Color(kColorInputAccent, Color(36, 36, 44), 0.80f),
+                                                  Color(kColorInputAccent, Color(24, 24, 30), 0.88f));
         beginPath();
         roundedRect(x, y, kSidebarWidth, kModuleHeaderH, 10.0f);
         fillPaint(headerGrad);
@@ -5934,15 +6338,28 @@ private:
         moveTo(x, y + kModuleHeaderH);
         lineTo(x + kSidebarWidth, y + kModuleHeaderH);
         strokeWidth(1.0f);
-        strokeColor(Color(0, 0, 0, 0.3f));
+        strokeColor(kColorInputAccent.withAlpha(0.30f));
         stroke();
         closePath();
 
-        fontSize(16.0f);
-        fillColor(kColorTextDark);
+        // Small status pulse dot as this header's badge, echoing the badge
+        // slot on the Input panel above.
+        beginPath();
+        circle(x + 22.0f, y + kModuleHeaderH * 0.5f, 4.5f);
+        fillColor(kColorOn.withAlpha(0.20f));
+        fill();
+        closePath();
+        beginPath();
+        circle(x + 22.0f, y + kModuleHeaderH * 0.5f, 2.3f);
+        fillColor(kColorOn);
+        fill();
+        closePath();
+
+        fontSize(15.5f);
+        fillColor(kColorTextPrimary);
         textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
         textLetterSpacing(0.3f);
-        text(x + 16.0f, y + kModuleHeaderH * 0.5f, "Status", nullptr);
+        text(x + 36.0f, y + kModuleHeaderH * 0.5f, "Status", nullptr);
         textLetterSpacing(0.0f);
 
         const float labelX = x + 16.0f;
@@ -6124,9 +6541,11 @@ private:
         stroke();
         closePath();
 
+        // Dark-tinted header matching the pedal cards and the Status panel
+        // below: steel-tinted plate, light title, hairline bottom edge.
         const Paint headerGrad = linearGradient(x, y, x, y + kModuleHeaderH,
-                                                  Color(kColorInputAccent, Color(255, 255, 255), 0.3f),
-                                                  Color(kColorInputAccent, Color(0, 0, 0), 0.1f));
+                                                  Color(kColorInputAccent, Color(36, 36, 44), 0.78f),
+                                                  Color(kColorInputAccent, Color(24, 24, 30), 0.86f));
         beginPath();
         roundedRect(x, y, moduleW, kModuleHeaderH, 10.0f);
         fillPaint(headerGrad);
@@ -6141,21 +6560,55 @@ private:
         moveTo(x, y + kModuleHeaderH);
         lineTo(x + moduleW, y + kModuleHeaderH);
         strokeWidth(1.0f);
-        strokeColor(Color(0, 0, 0, 0.3f));
+        strokeColor(kColorInputAccent.withAlpha(0.30f));
         stroke();
         closePath();
 
-        fontSize(16.0f);
-        fillColor(kColorTextDark);
+        // Small waveform badge: three rounded bars, echoing the level meter
+        // next to the gain knob and giving Input the same badge slot the
+        // pedal cards have.
+        const float inBadgeSize = 22.0f;
+        const float inBadgeX = x + 11.0f;
+        const float inBadgeY = y + (kModuleHeaderH - inBadgeSize) * 0.5f;
+        beginPath();
+        roundedRect(inBadgeX, inBadgeY, inBadgeSize, inBadgeSize, 6.0f);
+        fillPaint(linearGradient(inBadgeX, inBadgeY, inBadgeX, inBadgeY + inBadgeSize,
+                                  kColorInputAccent.withAlpha(0.26f), kColorInputAccent.withAlpha(0.12f)));
+        fill();
+        closePath();
+        beginPath();
+        roundedRect(inBadgeX, inBadgeY, inBadgeSize, inBadgeSize, 6.0f);
+        strokeWidth(1.0f);
+        strokeColor(kColorInputAccent.withAlpha(0.45f));
+        stroke();
+        closePath();
+        {
+            const Color barColor = Color(kColorInputAccent, Color(255, 255, 255), 0.35f);
+            const float barCx = inBadgeX + inBadgeSize * 0.5f;
+            const float barCy = inBadgeY + inBadgeSize * 0.5f;
+            struct WaveBar { float dx; float halfH; };
+            const WaveBar bars[3] = { { -4.5f, 3.5f }, { 0.0f, 6.0f }, { 4.5f, 4.5f } };
+            for (const WaveBar& bar : bars)
+            {
+                beginPath();
+                roundedRect(barCx + bar.dx - 1.2f, barCy - bar.halfH, 2.4f, bar.halfH * 2.0f, 1.2f);
+                fillColor(barColor);
+                fill();
+                closePath();
+            }
+        }
+
+        fontSize(15.5f);
+        fillColor(kColorTextPrimary);
         textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
         textLetterSpacing(0.3f);
-        text(x + 16.0f, y + kModuleHeaderH * 0.5f, "Input", nullptr);
+        text(inBadgeX + inBadgeSize + 10.0f, y + kModuleHeaderH * 0.5f, "Input", nullptr);
         textLetterSpacing(0.0f);
 
-        fontSize(10.5f);
-        fillColor(kColorTextDark.withAlpha(0.7f));
+        fontSize(10.0f);
+        fillColor(kColorInputAccent.withAlpha(0.85f));
         textAlign(ALIGN_RIGHT | ALIGN_MIDDLE);
-        textLetterSpacing(0.4f);
+        textLetterSpacing(0.5f);
         text(x + moduleW - 12.0f, y + kModuleHeaderH * 0.5f, "ALWAYS ON", nullptr);
         textLetterSpacing(0.0f);
 
@@ -6348,13 +6801,13 @@ private:
         // header color, not just some of them.
         beginPath();
         roundedRect(x, y, w, h, r);
-        fillPaint(linearGradient(x, y, x, y + h, Color(0, 0, 0, 0.35f * alpha), Color(0, 0, 0, 0.55f * alpha)));
+        fillPaint(linearGradient(x, y, x, y + h, Color(0, 0, 0, 0.45f * alpha), Color(0, 0, 0, 0.66f * alpha)));
         fill();
         closePath();
         beginPath();
         roundedRect(x, y, w, h, r);
         strokeWidth(1.0f);
-        strokeColor(Color(255, 255, 255, (isOn ? 0.18f : 0.1f) * alpha));
+        strokeColor(Color(255, 255, 255, (isOn ? 0.24f : 0.14f) * alpha));
         stroke();
         closePath();
 
@@ -6380,40 +6833,83 @@ private:
         closePath();
     }
 
-    // A short vertical cable between two cards (or between the Input panel
-    // and the first pedal) - a straight line with small jack-plug circles
-    // at each end, drawn in the kModuleGap space. Lit in the source card's
-    // accent color when it's actively processing, dimmed to neutral gray
-    // when bypassed (signal still flows through when bypassed in this
-    // codebase - just unprocessed - so the cable stays connected either
-    // way, only its color communicates "being worked on" vs "passing
-    // through").
-    void drawCableConnector(float cx, float topY, float bottomY, const Color& litColor, bool lit, float alpha)
+    // A short patch cable joining two adjacent pedal cards across the
+    // kModuleGap. Every link is one uniform black rubber instrument cable
+    // with black 1/4" plug barrels at both ends - no per-card accent color
+    // and no active/bypassed recoloring. The earlier accent-colored hooks
+    // read as random stray marks rather than one coherent chain, and the
+    // user explicitly asked for the chain to be a single black color. When a
+    // card is dimmed (being dragged, fading in) `alpha` fades the whole
+    // cable with it. The cable leaves the upper card's bottom edge, S-bends
+    // across the gap and plugs into the lower card's top edge; alternating
+    // which side it leaves from (`flip`, by link parity) makes consecutive
+    // links read like a hand-patched board. Anything shorter than 10px (the
+    // dragged-card hole, a clipped first row) skips the cable instead of
+    // squashing it.
+    void drawCableConnector(float cx, float topY, float bottomY, float alpha, bool flip)
     {
-        const Color wireColor = lit ? litColor.withAlpha(alpha) : Color(90, 90, 98, alpha * 0.7f);
+        const float span = bottomY - topY;
+        if (span < 10.0f)
+            return;
 
+        const float dir = flip ? -1.0f : 1.0f;
+        const float startX = cx - 8.0f * dir;
+        const float endX = cx + 8.0f * dir;
+        const float y0 = topY + 2.6f;
+        const float y1 = bottomY - 2.6f;
+        const float bend = (y1 - y0) * 0.48f;
+
+        const auto traceCable = [&]() {
+            moveTo(startX, y0);
+            bezierTo(startX, y0 + bend, endX, y1 - bend, endX, y1);
+        };
+
+        lineCap(ROUND);
+        // Soft graphite edge under the cord: the gap behind the cards is
+        // already near-black, so a pure black stroke would vanish without
+        // this slightly lighter rim outlining the cable's S-curve.
         beginPath();
-        moveTo(cx, topY);
-        lineTo(cx, bottomY);
-        strokeWidth(lit ? 2.5f : 2.0f);
-        strokeColor(wireColor);
+        traceCable();
+        strokeWidth(4.6f);
+        strokeColor(Color(118, 124, 140, alpha * 0.42f));
         stroke();
         closePath();
+        // Black rubber jacket.
+        beginPath();
+        traceCable();
+        strokeWidth(3.3f);
+        strokeColor(Color(9, 10, 13, alpha));
+        stroke();
+        closePath();
+        // Thin cool highlight down the middle: a glossy rubber sheen so it
+        // reads as a physical black cable rather than a flat dark line.
+        beginPath();
+        traceCable();
+        strokeWidth(0.8f);
+        strokeColor(Color(168, 176, 194, alpha * 0.36f));
+        stroke();
+        closePath();
+        lineCap(BUTT);
 
-        for (const float jackY : { topY, bottomY })
-        {
+        // Plug barrels straddle each card's edge like 1/4" connectors: a
+        // black metal cylinder with a top highlight and a thin cool rim,
+        // covering the raw stroke endpoints so the cable plugs in cleanly.
+        const auto drawPlug = [&](float px, float py) {
             beginPath();
-            circle(cx, jackY, kCableJackRadius);
-            fillColor(Color(30, 30, 34, alpha));
+            roundedRect(px - 4.3f, py - 2.4f, 8.6f, 4.8f, 1.8f);
+            fillPaint(linearGradient(px, py - 2.4f, px, py + 2.4f,
+                                      Color(64, 67, 78, alpha), Color(10, 11, 14, alpha)));
             fill();
             closePath();
             beginPath();
-            circle(cx, jackY, kCableJackRadius);
-            strokeWidth(1.0f);
-            strokeColor(wireColor);
+            roundedRect(px - 4.3f, py - 2.4f, 8.6f, 4.8f, 1.8f);
+            strokeWidth(0.9f);
+            strokeColor(Color(132, 138, 154, alpha * 0.55f));
             stroke();
             closePath();
-        }
+        };
+        drawPlug(startX, topY + 1.6f);
+        drawPlug(endX, bottomY - 1.6f);
     }
 
     // The small badge glyph drawn in each card's header (see
@@ -7228,14 +7724,18 @@ private:
                 closePath();
             }
 
-            // Header - glossy top plate in the pedal's accent color (grayed
-            // out via cardAccent while bypassed). Drawn as the *same*
-            // full-card outline, scissored down to just the header strip -
-            // so its corners automatically follow the card's own shape
-            // without separate per-shape header logic.
+            // Header - a dark plate tinted with the pedal's accent (grayed
+            // out via cardAccent while bypassed) rather than the old glossy
+            // saturated accent bar: the color now lives in the icon badge
+            // and bottom hairline, the title is light, and a stack of cards
+            // reads as one calm dark rack instead of loud color blocks.
+            // Drawn as the *same* full-card outline, scissored down to just
+            // the header strip - so its corners automatically follow the
+            // card's own shape without separate per-shape header logic.
+            const Color headerTop = Color(cardAccent, Color(36, 36, 44), 0.74f);
+            const Color headerBottom = Color(cardAccent, Color(24, 24, 30), 0.84f);
             const Paint headerGrad = linearGradient(kModuleLeft, drawY, kModuleLeft, drawY + kModuleHeaderH,
-                                                      Color(cardAccent, Color(255, 255, 255), 0.3f).withAlpha(alpha),
-                                                      Color(cardAccent, Color(0, 0, 0), 0.1f).withAlpha(alpha));
+                                                      headerTop.withAlpha(alpha), headerBottom.withAlpha(alpha));
             // intersectScissor(), not scissor(): drawRack() already has a
             // scissor active here, bounding every card to the visible rack
             // area (see its own comment) - DPF's plain scissor() calls
@@ -7261,23 +7761,41 @@ private:
             moveTo(kModuleLeft, drawY + kModuleHeaderH);
             lineTo(kModuleLeft + moduleW, drawY + kModuleHeaderH);
             strokeWidth(1.0f);
-            strokeColor(Color(0, 0, 0, 0.3f * alpha));
+            strokeColor(cardAccent.withAlpha(0.35f * alpha));
             stroke();
             closePath();
 
-            // Icon badge - unique per effect type, sits where the old
-            // header toggle switch used to (that's now the footswitch at
-            // the card's bottom instead - see below).
+            // Icon badge: a tinted rounded square carrying the pedal's glyph
+            // in a lightened accent, with a hairline accent rim. The glyph
+            // stays legible on the dark header for every accent (and for
+            // the gray accent of a bypassed card) because icon and rim are
+            // both derived from cardAccent.
+            const float badgeSize = 24.0f;
+            const float badgeX = kModuleLeft + 11.0f;
+            const float badgeY = drawY + (kModuleHeaderH - badgeSize) * 0.5f;
+            beginPath();
+            roundedRect(badgeX, badgeY, badgeSize, badgeSize, 6.5f);
+            fillPaint(linearGradient(badgeX, badgeY, badgeX, badgeY + badgeSize,
+                                      cardAccent.withAlpha(0.30f * alpha), cardAccent.withAlpha(0.14f * alpha)));
+            fill();
+            closePath();
+            beginPath();
+            roundedRect(badgeX, badgeY, badgeSize, badgeSize, 6.5f);
+            strokeWidth(1.0f);
+            strokeColor(cardAccent.withAlpha(0.55f * alpha));
+            stroke();
+            closePath();
+            const Color iconColor = Color(cardAccent, Color(255, 255, 255), 0.38f);
             if (isAmpCard)
-                drawAmpHeadIcon(kModuleLeft + 24.0f, drawY + kModuleHeaderH * 0.5f, ampTypeForCard, kColorTextDark, alpha);
+                drawAmpHeadIcon(badgeX + badgeSize * 0.5f, badgeY + badgeSize * 0.5f, ampTypeForCard, iconColor, alpha);
             else
-                drawStompIcon(kModuleLeft + 24.0f, drawY + kModuleHeaderH * 0.5f, def.icon, kColorTextDark, alpha);
+                drawStompIcon(badgeX + badgeSize * 0.5f, badgeY + badgeSize * 0.5f, def.icon, iconColor, alpha);
 
-            fontSize(16.0f);
-            fillColor(kColorTextDark.withAlpha(alpha));
+            fontSize(15.5f);
+            fillColor(kColorTextPrimary.withAlpha(alpha));
             textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
             textLetterSpacing(0.3f);
-            text(kModuleLeft + 44.0f, drawY + kModuleHeaderH * 0.5f, def.name, nullptr);
+            text(badgeX + badgeSize + 10.0f, drawY + kModuleHeaderH * 0.5f, def.name, nullptr);
             textLetterSpacing(0.0f);
 
             {
@@ -7297,19 +7815,37 @@ private:
                                       Color(kColorRemove, Color(255, 255, 255), 0.3f).withAlpha(alpha),
                                       kColorRemove.withAlpha(alpha))
                     : radialGradient(rx + kRemoveSize * 0.35f, ry + kRemoveSize * 0.35f, 0.5f, kRemoveSize * 0.7f,
-                                      Color(0, 0, 0, 0.35f * alpha), Color(0, 0, 0, 0.55f * alpha)));
+                                      Color(255, 255, 255, 0.10f * alpha), Color(255, 255, 255, 0.03f * alpha)));
                 fill();
                 closePath();
                 beginPath();
                 circle(rx + kRemoveSize * 0.5f, ry + kRemoveSize * 0.5f, kRemoveSize * 0.5f);
                 strokeWidth(1.0f);
-                strokeColor(Color(255, 255, 255, (removeHovered ? 0.4f : 0.22f) * alpha));
+                strokeColor(Color(255, 255, 255, (removeHovered ? 0.45f : 0.16f) * alpha));
                 stroke();
                 closePath();
-                fontSize(11.0f);
-                fillColor(Color(255, 255, 255, alpha * (removeHovered ? 1.0f : 0.8f)));
-                textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
-                text(rx + kRemoveSize * 0.5f, ry + kRemoveSize * 0.5f + 1.0f, "x", nullptr);
+
+                // The X is two short round-capped strokes struck through the
+                // circle's geometric center. It used to be the text glyph "x"
+                // nudged down a pixel, whose side bearings and baseline made
+                // it sit visibly off-center inside a 16px circle; explicit
+                // coordinates are always dead-center and symmetrical.
+                {
+                    const float rcx = rx + kRemoveSize * 0.5f;
+                    const float rcy = ry + kRemoveSize * 0.5f;
+                    const float arm = 2.6f;
+                    lineCap(ROUND);
+                    beginPath();
+                    moveTo(rcx - arm, rcy - arm);
+                    lineTo(rcx + arm, rcy + arm);
+                    moveTo(rcx + arm, rcy - arm);
+                    lineTo(rcx - arm, rcy + arm);
+                    strokeWidth(1.5f);
+                    strokeColor(Color(255, 255, 255, alpha * (removeHovered ? 1.0f : 0.74f)));
+                    stroke();
+                    closePath();
+                    lineCap(BUTT);
+                }
 
                 // Bypass toggle - see drawHeaderToggle()'s comment. Same
                 // rx-relative math as onMouse()'s hit test for this control.
@@ -7393,6 +7929,7 @@ private:
     void drawFileLoaderButton(float x, float centerY, const PedalDef& def, float alpha)
     {
         const float y = centerY - kFileLoaderH * 0.5f;
+        const float w = kFileLoaderW;
 
         std::string label = def.fileLoaderLabel;
         bool loaded = false;
@@ -7403,26 +7940,82 @@ private:
             loaded = true;
         }
 
+        save();
+        globalAlpha(alpha);
+
+        // Subtle recessed slot rather than a second glossy button: empty it
+        // stays quiet and neutral; once a file is loaded its rim picks up
+        // the pedal's accent and a small lit LED dot on the left confirms
+        // the slot is populated (the thing that used to be easy to miss
+        // after a TONE3000 download landed the file).
         beginPath();
-        roundedRect(x, y, kFileLoaderW, kFileLoaderH, 5.0f);
+        roundedRect(x, y, w, kFileLoaderH, 7.0f);
         fillPaint(linearGradient(x, y, x, y + kFileLoaderH,
-                                  Color(kColorButton, Color(255, 255, 255), 0.08f).withAlpha(alpha),
-                                  Color(kColorButton, Color(0, 0, 0), 0.15f).withAlpha(alpha)));
+                                  Color(255, 255, 255, loaded ? 0.075f : 0.05f),
+                                  Color(0, 0, 0, loaded ? 0.22f : 0.12f)));
         fill();
         closePath();
         beginPath();
-        roundedRect(x, y, kFileLoaderW, kFileLoaderH, 5.0f);
+        roundedRect(x, y, w, kFileLoaderH, 7.0f);
         strokeWidth(1.0f);
-        strokeColor((loaded ? def.accent : Color(255, 255, 255, 0.15f)).withAlpha(alpha));
+        strokeColor(loaded ? Color(def.accent, Color(255, 255, 255), 0.15f).withAlpha(0.60f)
+                            : Color(255, 255, 255, 0.14f));
         stroke();
         closePath();
 
-        fontSize(11.5f);
-        fillColor((loaded ? kColorTextPrimary : kColorTextMuted).withAlpha(alpha));
-        textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
-        static constexpr float kFileLoaderTextPadding = 10.0f;
-        const std::string fitted = truncateToFit(label, kFileLoaderW - kFileLoaderTextPadding);
-        text(x + kFileLoaderW * 0.5f, y + kFileLoaderH * 0.5f, fitted.c_str(), nullptr);
+        if (loaded)
+        {
+            // LED dot on the left + left-aligned filename (centered text read
+            // awkwardly next to a dot / long capture names).
+            beginPath();
+            circle(x + 11.5f, centerY, 3.2f);
+            fillColor(Color(def.accent, Color(255, 255, 255), 0.3f));
+            fill();
+            closePath();
+
+            fontSize(11.5f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+            const std::string fitted = truncateToFit(label, w - 19.5f - 8.0f);
+            text(x + 19.5f, centerY, fitted.c_str(), nullptr);
+        }
+        else
+        {
+            // A tiny "download into a tray" glyph plus the placeholder, so
+            // the empty state still reads as a button.
+            const Color glyphColor = kColorTextMuted;
+            beginPath();
+            moveTo(x + 15.5f, centerY - 4.8f);
+            lineTo(x + 15.5f, centerY + 0.8f);
+            strokeWidth(1.4f);
+            strokeColor(glyphColor);
+            stroke();
+            closePath();
+            beginPath();
+            moveTo(x + 12.4f, centerY - 1.4f);
+            lineTo(x + 15.5f, centerY + 1.8f);
+            lineTo(x + 18.6f, centerY - 1.4f);
+            strokeWidth(1.4f);
+            strokeColor(glyphColor);
+            stroke();
+            closePath();
+            beginPath();
+            moveTo(x + 9.5f, centerY + 3.4f);
+            lineTo(x + 9.5f, centerY + 5.6f);
+            lineTo(x + 21.5f, centerY + 5.6f);
+            lineTo(x + 21.5f, centerY + 3.4f);
+            strokeWidth(1.4f);
+            strokeColor(glyphColor);
+            stroke();
+            closePath();
+
+            fontSize(10.8f);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+            const std::string fitted = truncateToFit(label, w - 25.0f - 8.0f);
+            text(x + 25.0f, centerY, fitted.c_str(), nullptr);
+        }
+        restore();
     }
 
     void drawKnob(float cx, float cy, const KnobDef& knob, float value, const Color& accent, float alpha, bool isDragging, bool isEditing)

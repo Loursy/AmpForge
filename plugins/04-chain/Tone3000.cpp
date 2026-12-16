@@ -1804,14 +1804,303 @@ bool Client::readNamInfo(const std::string& path, LibraryEntry& out)
     return !out.architecture.empty();
 }
 
+namespace {
+
+// How the Library finds .nam files the user already has on their PC, and why
+// it is written the way it is:
+//
+// - Only four well-known folders are walked (Desktop, Documents, Downloads,
+//   Music), plus the same four inside any OneDrive folder under the home
+//   directory. A full-home recursive search would hit the AmpForge build tree
+//   (whose _deps checkout ships example models), game/DAW caches and AppData,
+//   turning a quick scan into a multi-second disk crawl that lists files the
+//   user never asked for. The four folders are where people actually put
+//   downloaded NAM packs, and OneDrive is where Windows often *redirects*
+//   Desktop/Documents behind their back - so both spellings are needed.
+// - Hidden entries and the obvious build/vendor folder names are skipped,
+//   and symlinks/junctions are not followed (both for loops and because a
+//   redirected folder would otherwise be walked twice).
+// - Depth is capped (a pack like "NAM TONLARI/amp/capture.nam" nests two or
+//   three levels; five is already generous) and a total entry budget keeps a
+//   pathologically huge Downloads folder from stalling the UI thread.
+// - The result is cached for kLocalScanSeconds. The Library tab re-scans the
+//   two TONE3000 folders every couple of seconds (so downloads appear right
+//   away), but walking the user's folders and parsing headers only has to
+//   happen when the cache is cold or while the user is actively looking at
+//   the tab after a new file has had time to land.
+constexpr int kLocalScanMaxDepth = 5;
+constexpr int kLocalScanEntryBudget = 30000;
+constexpr auto kLocalScanSeconds = std::chrono::seconds(15);
+
+bool startsWithNoCase(const std::string& value, const char* prefix)
+{
+    const std::size_t n = std::strlen(prefix);
+    if (value.size() < n)
+        return false;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (std::tolower(static_cast<unsigned char>(value[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i])))
+            return false;
+    }
+    return true;
+}
+
+bool shouldSkipLocalDir(const std::string& name)
+{
+    // Dot-folders (.git, .cache, .config, ...), build output and dependency
+    // checkouts - none of those are the user's model collection.
+    if (name.empty() || name[0] == '.')
+        return true;
+    const std::string lower = toLower(name);
+    if (lower == "appdata" || lower == "_deps" || lower == "cmakefiles" ||
+        lower == "node_modules" || lower == "venv" || lower == "__pycache__" ||
+        lower == "site-packages")
+        return true;
+    // build, build-native, build-windows, cmake-build-debug, out-of-tree
+    // build directories are all named with a "build" or "cmake-build" prefix.
+    return startsWithNoCase(lower, "build") || startsWithNoCase(lower, "cmake-build") ||
+           startsWithNoCase(lower, "out-of-tree");
+}
+
+std::vector<std::string> localScanRoots()
+{
+    const std::string home = homeDir();
+    static const char* const kCommonFolders[] = { "Desktop", "Documents", "Downloads", "Music" };
+
+    std::vector<std::string> roots;
+    for (const char* folder : kCommonFolders)
+        roots.push_back(home + "/" + folder);
+
+    // OneDrive's own folder name is localized on some Windows installs
+    // ("OneDrive", "OneDrive - Personal", "OneDrive - <company>"), but always
+    // starts with "OneDrive". Only the top level of the home directory is
+    // checked - it's a handful of entries.
+    std::error_code ec;
+    std::filesystem::directory_iterator it(home, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (!ec)
+    {
+        for (const auto& item : it)
+        {
+            std::error_code itemEc;
+            if (!item.is_directory(itemEc))
+                continue;
+            const std::string name = item.path().filename().string();
+            if (!startsWithNoCase(name, "onedrive"))
+                continue;
+            for (const char* folder : kCommonFolders)
+                roots.push_back(item.path().string() + "/" + folder);
+        }
+    }
+    return roots;
+}
+
+// Collects paths of every regular *.nam file under `roots`, bounded by depth
+// and the entry budget. No file contents are read here - that happens in
+// buildEntry() only for files the walk actually found.
+std::vector<std::string> collectLocalNamPaths(const std::vector<std::string>& roots)
+{
+    std::vector<std::string> found;
+    int visited = 0;
+
+    for (const std::string& root : roots)
+    {
+        std::error_code rootEc;
+        if (!std::filesystem::is_directory(root, rootEc))
+            continue;
+
+        std::vector<std::pair<std::string, int>> stack;
+        stack.push_back({ root, 0 });
+
+        while (!stack.empty() && visited < kLocalScanEntryBudget)
+        {
+            const std::string dir = stack.back().first;
+            const int depth = stack.back().second;
+            stack.pop_back();
+
+            std::error_code ec;
+            std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec);
+            if (ec)
+                continue;
+
+            for (const auto& item : it)
+            {
+                if (++visited > kLocalScanEntryBudget)
+                    break;
+
+                std::error_code itemEc;
+                // Symlinks and junctions are skipped outright: following them
+                // risks cycles and, on Windows, double-walking a folder that
+                // is already covered by another root (Desktop -> OneDrive).
+                if (item.is_symlink(itemEc))
+                    continue;
+
+                if (item.is_directory(itemEc))
+                {
+                    if (depth >= kLocalScanMaxDepth)
+                        continue;
+                    const std::string name = item.path().filename().string();
+                    if (shouldSkipLocalDir(name))
+                        continue;
+                    stack.push_back({ item.path().string(), depth + 1 });
+                }
+                else if (item.is_regular_file(itemEc))
+                {
+                    const std::string name = item.path().filename().string();
+                    if (endsWithNoCase(name, ".nam"))
+                        found.push_back(item.path().string());
+                }
+            }
+        }
+    }
+    return found;
+}
+
+// One entry's worth of metadata, shared by the TONE3000 folders and the local
+// .nam walk: sidecar first (that's where TONE3000's tone title/creator/page
+// live), then the .nam file's own JSON header, then - if there's still no
+// date - the file's mtime. `local` only tags the entry; everything else is
+// identical so both sources show the same details and load the same way.
+bool buildLibraryEntry(const std::string& path, bool local, LibraryEntry& entry)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec))
+        return false;
+
+    const std::filesystem::path fsPath(path);
+    const std::string name = fsPath.filename().string();
+    const bool isNam = endsWithNoCase(name, ".nam");
+    if (local && !isNam)
+        return false; // local discovery only lists NAM models (any .wav would match IRs)
+
+    entry = LibraryEntry{};
+    entry.path = path;
+    entry.local = local;
+    entry.kind = isNam ? AssetKind::Nam : AssetKind::Ir;
+    entry.bytes = static_cast<long long>(std::filesystem::file_size(fsPath, ec));
+    if (ec)
+        entry.bytes = 0;
+    entry.title = fsPath.stem().string();
+
+    // Sidecar written by us at download time - the only place the TONE3000
+    // tone title / creator / page URL live.
+    std::ifstream sidecar(sidecarPathFor(path), std::ios::binary);
+    if (sidecar.is_open())
+    {
+        std::string contents((std::istreambuf_iterator<char>(sidecar)),
+                             std::istreambuf_iterator<char>());
+        JsonValue root;
+        if (parseJsonDocument(contents, root))
+        {
+            const std::string title = root.stringField("title");
+            if (!title.empty())
+                entry.title = title;
+            entry.creator = root.stringField("creator");
+            entry.gear = root.stringField("gear");
+            entry.pageUrl = root.stringField("page_url");
+            entry.modelName = root.stringField("model_name");
+            entry.size = root.stringField("size");
+            entry.addedAt = root.stringField("downloaded_at");
+            const std::string architecture = root.stringField("architecture");
+            if (!architecture.empty())
+                entry.architecture = architecture;
+        }
+    }
+
+    if (isNam)
+    {
+        LibraryEntry namInfo;
+        if (Client::readNamInfo(path, namInfo))
+        {
+            if (entry.architecture.empty())
+                entry.architecture = namInfo.architecture;
+            entry.sampleRate = namInfo.sampleRate;
+            entry.namName = namInfo.namName;
+            entry.namModeledBy = namInfo.namModeledBy;
+            entry.namGear = namInfo.namGear;
+            entry.namToneType = namInfo.namToneType;
+            if (entry.modelName.empty() && !namInfo.namName.empty())
+                entry.modelName = namInfo.namName;
+        }
+    }
+
+    if (entry.addedAt.empty())
+    {
+        // Files the user dropped into a folder themselves have no sidecar;
+        // the file's own mtime is the next best thing.
+        const auto modified = std::filesystem::last_write_time(fsPath, ec);
+        if (!ec)
+        {
+            // file_time_type has no portable conversion to system_clock
+            // before C++20's clock_cast; the relative offset from "now" is
+            // the standard workaround.
+            const auto offset = modified - std::filesystem::file_time_type::clock::now();
+            const auto systemTime =
+                std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                    std::chrono::system_clock::now() + offset);
+            const std::time_t asTime = std::chrono::system_clock::to_time_t(systemTime);
+            std::tm localTm{};
+#if defined(_WIN32)
+            localtime_s(&localTm, &asTime);
+#else
+            localtime_r(&asTime, &localTm);
+#endif
+            char buf[16];
+            std::strftime(buf, sizeof(buf), "%Y-%m-%d", &localTm);
+            entry.addedAt = buf;
+        }
+    }
+
+    return true;
+}
+
+// Field-building helper for the local walk below.
+std::vector<LibraryEntry> buildLocalEntries()
+{
+    const std::vector<std::string> paths = collectLocalNamPaths(localScanRoots());
+    std::vector<LibraryEntry> entries;
+    entries.reserve(paths.size());
+
+    // The same file can be reachable through two roots on a machine where a
+    // folder is linked/mounted in more than one place; keyed comparison keeps
+    // one row per file. Lower-cased with forward slashes because Windows
+    // paths are case-insensitive and DPF paths can mix separators.
+    std::vector<std::string> seenKeys;
+    seenKeys.reserve(paths.size());
+    const auto pathKey = [](const std::string& path) {
+        std::string key = toLower(path);
+        for (char& c : key)
+            if (c == '\\')
+                c = '/';
+        return key;
+    };
+
+    for (const std::string& path : paths)
+    {
+        const std::string key = pathKey(path);
+        if (std::find(seenKeys.begin(), seenKeys.end(), key) != seenKeys.end())
+            continue;
+        seenKeys.push_back(key);
+
+        LibraryEntry entry;
+        if (buildLibraryEntry(path, true, entry))
+            entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
+} // namespace
+
 std::vector<LibraryEntry> Client::scanLibrary()
 {
+    // --- TONE3000 download folders: always read fresh, they only ever hold a
+    // few dozen files and a finished download has to show up on the very next
+    // scan without waiting for the local cache's TTL.
     std::vector<LibraryEntry> entries;
-
-    const auto scanOne = [&entries](AssetKind kind) {
+    const auto scanTone3000Folder = [&entries](AssetKind kind) {
         const std::string dir = libraryDir(kind);
         std::error_code ec;
-        std::filesystem::directory_iterator it(dir, ec);
+        std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec);
         if (ec)
             return;
 
@@ -1823,92 +2112,67 @@ std::vector<LibraryEntry> Client::scanLibrary()
 
             const std::string path = item.path().string();
             const std::string name = item.path().filename().string();
-            const bool isNam = endsWithNoCase(name, ".nam");
-            const bool isWav = endsWithNoCase(name, ".wav");
-            if (!isNam && !isWav)
+            if (!endsWithNoCase(name, ".nam") && !endsWithNoCase(name, ".wav"))
                 continue;
 
             LibraryEntry entry;
-            entry.path = path;
-            entry.kind = isNam ? AssetKind::Nam : AssetKind::Ir;
-            entry.bytes = static_cast<long long>(item.file_size(entryEc));
-            entry.title = item.path().stem().string();
-
-            // Sidecar written by us at download time - the only place the
-            // TONE3000 tone title / creator / page URL live.
-            std::ifstream sidecar(sidecarPathFor(path), std::ios::binary);
-            if (sidecar.is_open())
-            {
-                std::string contents((std::istreambuf_iterator<char>(sidecar)),
-                                     std::istreambuf_iterator<char>());
-                JsonValue root;
-                if (parseJsonDocument(contents, root))
-                {
-                    const std::string title = root.stringField("title");
-                    if (!title.empty())
-                        entry.title = title;
-                    entry.creator = root.stringField("creator");
-                    entry.gear = root.stringField("gear");
-                    entry.pageUrl = root.stringField("page_url");
-                    entry.modelName = root.stringField("model_name");
-                    entry.size = root.stringField("size");
-                    entry.addedAt = root.stringField("downloaded_at");
-                    const std::string architecture = root.stringField("architecture");
-                    if (!architecture.empty())
-                        entry.architecture = architecture;
-                }
-            }
-
-            if (isNam)
-            {
-                LibraryEntry namInfo;
-                if (Client::readNamInfo(path, namInfo))
-                {
-                    if (entry.architecture.empty())
-                        entry.architecture = namInfo.architecture;
-                    entry.sampleRate = namInfo.sampleRate;
-                    entry.namName = namInfo.namName;
-                    entry.namModeledBy = namInfo.namModeledBy;
-                    entry.namGear = namInfo.namGear;
-                    entry.namToneType = namInfo.namToneType;
-                    if (entry.modelName.empty() && !namInfo.namName.empty())
-                        entry.modelName = namInfo.namName;
-                }
-            }
-
-            if (entry.addedAt.empty())
-            {
-                // Files the user dropped into the folder themselves have no
-                // sidecar; the file's own mtime is the next best thing.
-                const auto modified = item.last_write_time(entryEc);
-                if (!entryEc)
-                {
-                    // file_time_type has no portable conversion to
-                    // system_clock before C++20's clock_cast; the relative
-                    // offset from "now" is the standard workaround.
-                    const auto offset = modified - std::filesystem::file_time_type::clock::now();
-                    const auto systemTime =
-                        std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                            std::chrono::system_clock::now() + offset);
-                    const std::time_t asTime = std::chrono::system_clock::to_time_t(systemTime);
-                    std::tm local{};
-#if defined(_WIN32)
-                    localtime_s(&local, &asTime);
-#else
-                    localtime_r(&asTime, &local);
-#endif
-                    char buf[16];
-                    std::strftime(buf, sizeof(buf), "%Y-%m-%d", &local);
-                    entry.addedAt = buf;
-                }
-            }
-
-            entries.push_back(std::move(entry));
+            if (buildLibraryEntry(path, false, entry))
+                entries.push_back(std::move(entry));
         }
     };
 
-    scanOne(AssetKind::Nam);
-    scanOne(AssetKind::Ir);
+    scanTone3000Folder(AssetKind::Nam);
+    scanTone3000Folder(AssetKind::Ir);
+
+    // --- .nam files already on the PC: cached for kLocalScanSeconds. The
+    // Library tab calls scanLibrary() every few seconds while it's visible;
+    // without this cache every one of those ticks would walk four user
+    // folders and re-open every .nam header.
+    struct LocalCache
+    {
+        std::mutex mutex;
+        std::chrono::steady_clock::time_point refreshedAt{};
+        bool valid = false;
+        std::vector<LibraryEntry> entries;
+    };
+    static LocalCache cache;
+
+    std::vector<LibraryEntry> localEntries;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (!cache.valid || now - cache.refreshedAt >= kLocalScanSeconds)
+        {
+            cache.entries = buildLocalEntries();
+            cache.refreshedAt = now;
+            cache.valid = true;
+        }
+        localEntries = cache.entries;
+    }
+
+    // A file the user copied into a scanned folder *and* that already sits in
+    // the TONE3000 folder (or was found via two roots before the cache
+    // existed) should only show once - the TONE3000 copy wins, since it's the
+    // one with the sidecar/title.
+    const auto normalized = [](const std::string& path) {
+        std::string key = toLower(path);
+        for (char& c : key)
+            if (c == '\\')
+                c = '/';
+        return key;
+    };
+    std::vector<std::string> seen;
+    seen.reserve(entries.size() + localEntries.size());
+    for (const LibraryEntry& entry : entries)
+        seen.push_back(normalized(entry.path));
+    for (LibraryEntry& entry : localEntries)
+    {
+        const std::string key = normalized(entry.path);
+        if (std::find(seen.begin(), seen.end(), key) != seen.end())
+            continue;
+        seen.push_back(key);
+        entries.push_back(std::move(entry));
+    }
 
     std::sort(entries.begin(), entries.end(), [](const LibraryEntry& a, const LibraryEntry& b) {
         // Newest first; the sidecar date is day-granular, so ties fall back
@@ -1947,7 +2211,13 @@ void Client::openUrl(const std::string& url)
 
 void Client::openLibraryFolder(AssetKind kind)
 {
-    const std::string dir = libraryDir(kind);
+    openFolderPath(libraryDir(kind));
+}
+
+void Client::openFolderPath(const std::string& dir)
+{
+    if (dir.empty())
+        return;
 
 #if defined(_WIN32)
     // explorer.exe wants backslashes; the rest of the tree uses whatever the

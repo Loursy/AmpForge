@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96" role="img" aria-label="AmpForge">
+  <title>AmpForge</title>
+  <defs>
+    <!-- These mirror drawLogoMark() in plugins/04-chain/ChainUI.cpp: a dark
+         forged-steel tile lit from below by furnace ember glow, with a
+         white-hot guitar neck being forged on a steel anvil. -->
+    <linearGradient id="af-steel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4a5870"/>
+      <stop offset="0.45" stop-color="#1f2632"/>
+      <stop offset="1" stop-color="#0b0e14"/>
+    </linearGradient>
+    <radialGradient id="af-ember" cx="0.5" cy="0.92" r="0.78">
+      <stop offset="0" stop-color="#ffaa3f" stop-opacity="0.66"/>
+      <stop offset="0.42" stop-color="#ff6a1f" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ff4a12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="af-anvil" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f6f9ff"/>
+      <stop offset="1" stop-color="#4f5c74"/>
+    </linearGradient>
+    <linearGradient id="af-hot" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#fff3c4"/>
+      <stop offset="0.34" stop-color="#ffc14d"/>
+      <stop offset="0.72" stop-color="#ff8a1f"/>
+      <stop offset="1" stop-color="#ff6a1a"/>
+    </linearGradient>
+    <linearGradient id="af-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ecf2ff" stop-opacity="0.42"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#ff8a2a" stop-opacity="0.30"/>
+    </linearGradient>
+    <!-- The app fakes the bloom around the hot metal with translucent copies
+         (NanoVG has no blur filter); the SVG gets the same soft halo from a
+         Gaussian blur on the duplicate neck/headstock silhouette. -->
+    <filter id="af-glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="0.85"/>
+    </filter>
+  </defs>
+
+  <!-- Mark: drawn at 30px in the app from the same 30x30 grid, shown at 72px
+       here. Coordinates, transforms and paint stops match drawLogoMark(). -->
+  <g transform="translate(12 12) scale(2.4)">
+    <!-- Warm furnace glow behind the tile, like the box gradient in the app. -->
+    <rect x="2" y="4" width="26" height="26" rx="8" fill="#ff8a2a" opacity="0.45" filter="url(#af-glow)"/>
+    <!-- Forged-steel tile with ember glow rising from the bottom edge. -->
+    <rect width="30" height="30" rx="7.2" fill="url(#af-steel)"/>
+    <rect width="30" height="30" rx="7.2" fill="url(#af-ember)"/>
+
+    <!-- Hot guitar neck rising out of the anvil: leaned 19 degrees right,
+         scaled 0.8, headstock at negative y, base buried behind the anvil. -->
+    <g transform="translate(14.7 18.9) rotate(19) scale(0.8)">
+      <!-- Bloom around the hot metal. -->
+      <g filter="url(#af-glow)" opacity="0.55">
+        <rect x="-2.2" y="-17.6" width="4.4" height="19" rx="2" fill="#ff8a1f"/>
+        <path d="M -1.05 -13.4
+                 L -2.0 -13.95
+                 C -2.35 -14.95 -2.1 -16.25 -1.3 -17.15
+                 C -0.55 -17.95 0.55 -18.25 1.6 -17.95
+                 C 2.8 -17.6 3.95 -16.95 4.15 -16.05
+                 C 4.3 -15.3 3.6 -14.75 2.55 -14.5
+                 C 1.85 -14.33 1.35 -13.88 0.85 -13.4 Z" fill="#ff8a1f"/>
+      </g>
+      <!-- Neck bar. -->
+      <rect x="-1.05" y="-14.1" width="2.1" height="15.0" rx="0.45" fill="url(#af-hot)"/>
+      <!-- Headstock: slim, asymmetric 6-in-line paddle curling back at the tip. -->
+      <path d="M -1.05 -13.4
+               L -2.0 -13.95
+               C -2.35 -14.95 -2.1 -16.25 -1.3 -17.15
+               C -0.55 -17.95 0.55 -18.25 1.6 -17.95
+               C 2.8 -17.6 3.95 -16.95 4.15 -16.05
+               C 4.3 -15.3 3.6 -14.75 2.55 -14.5
+               C 1.85 -14.33 1.35 -13.88 0.85 -13.4 Z" fill="url(#af-hot)"/>
+      <!-- Three tuning-peg studs. -->
+      <g fill="#5a2508" opacity="0.9">
+        <circle cx="0.1" cy="-16.9" r="0.42"/>
+        <circle cx="1.35" cy="-17.25" r="0.42"/>
+        <circle cx="2.7" cy="-16.75" r="0.42"/>
+      </g>
+      <!-- Fret lines. -->
+      <g fill="#3a1c08" opacity="0.86">
+        <rect x="-1.05" y="-12.2" width="2.1" height="0.42"/>
+        <rect x="-1.05" y="-9.9" width="2.1" height="0.42"/>
+        <rect x="-1.05" y="-7.6" width="2.1" height="0.42"/>
+        <rect x="-1.05" y="-5.3" width="2.1" height="0.42"/>
+        <rect x="-1.05" y="-3.0" width="2.1" height="0.42"/>
+      </g>
+    </g>
+
+    <!-- Steel anvil: long left horn, heel step at right, arched waist and
+         flared foot. Drawn after the neck so the hot base disappears into it. -->
+    <g transform="translate(0.35 0.15)">
+      <path d="M 2.0 18.5
+               C 3.0 17.75 4.6 17.45 6.6 17.45
+               L 23.6 17.45
+               C 25.0 17.45 25.9 18.05 25.9 18.85
+               C 25.9 19.6 25.2 20.05 24.0 20.05
+               L 21.3 20.05
+               C 19.9 20.2 19.35 20.95 19.35 21.95
+               C 19.35 22.95 20.1 23.4 22.2 23.75
+               L 23.8 23.98
+               C 25.0 24.16 25.65 24.85 25.65 25.68
+               C 25.65 26.55 25.05 27.08 24.05 27.08
+               L 7.45 27.08
+               C 6.55 27.08 5.98 26.58 5.98 25.74
+               C 5.98 24.9 6.6 24.22 7.85 24.02
+               L 9.6 23.75
+               C 11.65 23.4 12.4 22.95 12.4 21.95
+               C 12.4 20.95 11.85 20.2 10.45 20.05
+               L 7.0 19.72
+               C 4.7 19.5 2.25 19.25 2.0 18.5 Z" fill="url(#af-anvil)"/>
+      <!-- Warm bounce light on the anvil's top face under the hot neck. -->
+      <ellipse cx="14.6" cy="18.05" rx="4.4" ry="0.72" fill="#ffb246" opacity="0.72"/>
+    </g>
+
+    <!-- Flying furnace sparks: short round-capped ember streaks, no stars. -->
+    <g stroke-linecap="round" fill="none">
+      <path d="M9.2 10.4 L11.4 8.8" stroke="#ffc14d" stroke-width="0.85"/>
+      <path d="M7.4 13.8 L8.3 11.5" stroke="#ff9636" stroke-width="0.72"/>
+      <path d="M11.2 13.2 L12.0 11.5" stroke="#ffd27a" stroke-width="0.60"/>
+      <path d="M6.0 8.6 L7.4 7.6" stroke="#ff7a1a" stroke-width="0.55"/>
+    </g>
+
+    <!-- Hairline rim: cool steel top edge, warm glow at the foot. -->
+    <rect x="0.35" y="0.35" width="29.3" height="29.3" rx="6.95" fill="none" stroke="url(#af-rim)" stroke-width="0.8"/>
+  </g>
+
+  <!-- Two-tone wordmark: "Amp" near-white, "Forge" in the hot amber of the
+       glowing neck in the mark. -->
+  <text x="98" y="61" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif"
+        font-size="48" font-weight="600" letter-spacing="0.8">
+    <tspan fill="#f0f3fa">Amp</tspan><tspan fill="#ffb454">Forge</tspan>
+  </text>
+</svg>

@@ -206,6 +206,14 @@ struct LibraryEntry
     std::string namGear;
     std::string namToneType;
     int sampleRate = 0;
+    // True for .nam files found in the user's own folders (Desktop, Documents,
+    // Downloads, Music and their OneDrive counterparts) rather than in the
+    // TONE3000 library folder. Purely a display/source label - loading works
+    // the same either way - but it lets the details pane tell "downloaded by
+    // AmpForge" apart from "already on this PC", which is the question a user
+    // asks when they open the Library looking for an old NAM and don't see it
+    // in the TONE3000 folder.
+    bool local = false;
 };
 
 class Client
@@ -261,13 +269,18 @@ public:
     // Reveals a library folder in the OS file manager.
     static void openLibraryFolder(AssetKind kind);
 
+    // Reveals an arbitrary folder (used for the Library's "Open folder" when
+    // the selected row is a local .nam outside the TONE3000 download folders).
+    static void openFolderPath(const std::string& dir);
+
     // Full path of the folder downloads go into, created on first use.
     static std::string libraryDir(AssetKind kind);
 
-    // All files in both library folders, newest first. Reads sidecars and
-    // .nam headers; safe to call from the UI thread (a few dozen small file
-    // reads) but the dialog still only calls it on open and after a
-    // download, not per frame.
+    // Every loadable file the Library should list, newest first: the two
+    // TONE3000 download folders plus .nam files already on this PC in the
+    // usual user folders (Desktop/Documents/Downloads/Music and OneDrive
+    // variants). Reads sidecars and .nam headers, and caches the home-folder
+    // walk for ~15 s so the Library's periodic refresh stays cheap.
     static std::vector<LibraryEntry> scanLibrary();
 
     // Reads the display metadata out of a .nam file's own JSON header

@@ -606,6 +606,17 @@ The status sidebar confirms what's loaded — filename and architecture
 **Details** link next to it opens the library view with that file
 selected, including the metadata read out of the `.nam` header.
 
+You don't have to move captures into a special folder first. The
+**Library** tab of the NAM/Cabinet card's **TONE3000** button also
+lists local `.nam` files it finds in your Desktop, Documents, Downloads
+and Music folders (and in the same four folders inside any top-level
+`OneDrive*` folder), tagged **On this PC**. Select a row to see its
+details on the right — architecture, sample rate, file size, modified
+date and full path — and click **Load into NAM** to put it straight
+into the slot. The scan only reads local files when the dialog is open,
+skips hidden/build/vendor folders, symlinks and anything past a small
+depth and file-count budget, and never uploads or changes anything.
+
 ### Downloading models and IRs from TONE3000
 
 Both loader cards have a **TONE3000** button next to their file picker.
@@ -619,7 +630,21 @@ copy to manage.
 - **Where the files go:** `~/.config/ampforge/models/` for `.nam`
   captures and `~/.config/ampforge/irs/` for IR WAVs. Files already
   there (including ones you dropped in by hand) show up in the
-  dialog's **Library** tab, with a one-click **Load** button.
+  dialog's **Library** tab, with a one-click **Load** button. The
+  Library tab also lists `.nam` captures you already have in your
+  Desktop, Documents, Downloads and Music folders (plus the same four
+  folders inside any top-level `OneDrive*` folder) as **On this PC**
+  rows; selecting one shows its architecture, sample rate, size,
+  modified date and path, with **Load into NAM** and **Open folder**
+  acting on that file's own location. When nothing is selected,
+  **Open folder** opens AmpForge's download folder for the active
+  filter.
+- **After the download:** the dialog finishes on a **Done** screen
+  that confirms which slot the file is now active in (NAM or Cabinet)
+  and where it was saved, with an **Open folder** shortcut. The chosen
+  file loads immediately into the matching slot — the card's file chip,
+  LED and the Status sidebar update with its filename and architecture
+  straight away, with no separate apply step.
 - **Where the details come from:** each download also writes a small
   `<file>.ampforge.json` sidecar next to it (tone title, creator, gear,
   source page, model name). The Library tab combines that with the
