@@ -13,6 +13,15 @@ cmake_minimum_required(VERSION 3.17)
 set(AMPFORGE_VERSION "0.6.0" CACHE STRING "AmpForge release version")
 project(AmpForge VERSION ${AMPFORGE_VERSION})
 
+# The RC language is what compiles a Windows resource script (.rc) - here just
+# the standalone app's icon, see plugins/04-chain/resources/ampforge.rc. CMake
+# normally turns it on by itself for a Windows target; enabling it explicitly
+# keeps the icon from silently vanishing on a generator/config where it did
+# not, and is a no-op where it already is on.
+if(WIN32)
+  enable_language(RC)
+endif()
+
 # TONE3000 publishable key (their OAuth client_id), baked into the chain
 # plugin's UI so the NAM/Cabinet cards can open TONE3000's tone picker.
 #

@@ -29,6 +29,15 @@
       <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.06"/>
       <stop offset="1" stop-color="#ff8a2a" stop-opacity="0.30"/>
     </linearGradient>
+    <!-- Ember bloom behind each flying spark's head, and the hot pool at the
+         strike point. drawLogoMark() builds the same falloff as a radial
+         gradient per ember (NanoVG has no blur filter), so the stops are the
+         flat #ffb347 the app fades out rather than a whiter centre. -->
+    <radialGradient id="af-spark">
+      <stop offset="0" stop-color="#ffb347" stop-opacity="0.95"/>
+      <stop offset="0.55" stop-color="#ffb347" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ff8a1f" stop-opacity="0"/>
+    </radialGradient>
     <!-- The app fakes the bloom around the hot metal with translucent copies
          (NanoVG has no blur filter); the SVG gets the same soft halo from a
          Gaussian blur on the duplicate neck/headstock silhouette. -->
@@ -112,12 +121,51 @@
       <ellipse cx="14.6" cy="18.05" rx="4.4" ry="0.72" fill="#ffb246" opacity="0.72"/>
     </g>
 
-    <!-- Flying furnace sparks: short round-capped ember streaks, no stars. -->
+    <!-- Flying furnace sparks: a tight burst of molten embers thrown off the
+         point where the hot neck bites the anvil face. Each ember is a bright
+         glowing head dragging a short cooling trail (thin, translucent tail) -
+         the earlier version drew four bare round-capped sticks, which read as
+         detached orange ticks rather than sparks. Mirrors the ember table in
+         drawLogoMark(). -->
     <g stroke-linecap="round" fill="none">
-      <path d="M9.2 10.4 L11.4 8.8" stroke="#ffc14d" stroke-width="0.85"/>
-      <path d="M7.4 13.8 L8.3 11.5" stroke="#ff9636" stroke-width="0.72"/>
-      <path d="M11.2 13.2 L12.0 11.5" stroke="#ffd27a" stroke-width="0.60"/>
-      <path d="M6.0 8.6 L7.4 7.6" stroke="#ff7a1a" stroke-width="0.55"/>
+      <g stroke="#ff9a2e" stroke-opacity="0.55">
+        <path d="M14.70 16.75 L13.85 16.05" stroke-width="0.15"/>
+        <path d="M14.30 17.05 L13.25 16.55" stroke-width="0.13"/>
+        <path d="M15.15 16.35 L14.75 15.35" stroke-width="0.13"/>
+        <path d="M14.40 16.15 L13.55 15.35" stroke-width="0.11"/>
+        <path d="M13.70 16.60 L12.75 15.85" stroke-width="0.10"/>
+        <path d="M15.60 16.90 L16.05 16.15" stroke-width="0.10"/>
+        <path d="M13.35 15.90 L12.45 15.05" stroke-width="0.08"/>
+        <path d="M15.25 15.50 L15.00 14.55" stroke-width="0.08"/>
+        <path d="M15.85 17.00 L16.60 16.60" stroke-width="0.07"/>
+      </g>
+      <g fill="url(#af-spark)">
+        <circle cx="13.85" cy="16.05" r="0.310"/>
+        <circle cx="13.25" cy="16.55" r="0.260"/>
+        <circle cx="14.75" cy="15.35" r="0.280"/>
+        <circle cx="13.55" cy="15.35" r="0.210"/>
+        <circle cx="12.75" cy="15.85" r="0.190"/>
+        <circle cx="16.05" cy="16.15" r="0.190"/>
+        <circle cx="12.45" cy="15.05" r="0.160"/>
+        <circle cx="15.00" cy="14.55" r="0.160"/>
+        <circle cx="16.60" cy="16.60" r="0.140"/>
+      </g>
+      <g>
+        <circle cx="13.85" cy="16.05" r="0.155" fill="#fff6d8"/>
+        <circle cx="13.25" cy="16.55" r="0.130" fill="#fff0c4"/>
+        <circle cx="14.75" cy="15.35" r="0.140" fill="#fff6d8"/>
+        <circle cx="13.55" cy="15.35" r="0.105" fill="#ffe9a8"/>
+        <circle cx="12.75" cy="15.85" r="0.095" fill="#ffdf9c"/>
+        <circle cx="16.05" cy="16.15" r="0.095" fill="#ffdf9c"/>
+        <circle cx="12.45" cy="15.05" r="0.080" fill="#ffd68e"/>
+        <circle cx="15.00" cy="14.55" r="0.080" fill="#ffd68e"/>
+        <circle cx="16.60" cy="16.60" r="0.070" fill="#ffca7e"/>
+      </g>
+      <!-- The strike point: the neck's hot base lighting the anvil face.
+           opacity 0.53 keeps the pool at the ~0.5 alpha drawLogoMark() uses
+           (its gradient is the bloom above, not a separate paint). -->
+      <ellipse cx="15.35" cy="17.35" rx="0.95" ry="0.33" fill="url(#af-spark)" opacity="0.53"/>
+      <ellipse cx="15.35" cy="17.32" rx="0.30" ry="0.13" fill="#fff6d8" opacity="0.85"/>
     </g>
 
     <!-- Hairline rim: cool steel top edge, warm glow at the foot. -->

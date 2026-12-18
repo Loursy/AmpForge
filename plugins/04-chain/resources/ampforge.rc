@@ -1,0 +1,25 @@
+// Windows resource script for the standalone (jack) build.
+//
+// This is what puts the AmpForge mark on the .exe itself, and therefore on
+// the taskbar button, the Alt-Tab entry and the file in Explorer. The plugin
+// formats (VST3/CLAP/LV2) deliberately carry no icon: there the host draws
+// the plugin's artwork, not ours.
+//
+// IDI_ICON1 has to be a *number*, not just a name: the window class picks the
+// icon up by numeric id (see DGL_WINDOWS_ICON_ID in plugins/04-chain/
+// CMakeLists.txt). Naming it only as "IDI_ICON1" would leave the exe with a
+// correct Explorer icon but a generic window-class glyph in the taskbar.
+#define IDI_ICON1 1
+//
+// DPF has no built-in support for Windows resource scripts, so this file is
+// wired up by plugins/04-chain/CMakeLists.txt directly (target_sources on
+// ampforge_main-jack). windres resolves the .ico through the include path,
+// not relative to this file, which is why that CMake block adds
+// plugins/04-chain/resources as an include directory.
+//
+// ampforge.ico is rasterised from docs/logo.svg - the same 30x30 mark
+// drawLogoMark() in ChainUI.cpp paints - so the taskbar icon and the in-app
+// logo are the same artwork. Regenerate it with tools/render-icon.ps1 after
+// changing the mark; it writes the seven sizes Windows asks for (16, 24, 32,
+// 48, 64, 128, 256), DIB frames up to 64 px and PNG frames above that.
+IDI_ICON1 ICON "ampforge.ico"

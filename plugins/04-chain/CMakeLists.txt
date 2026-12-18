@@ -1,3 +1,19 @@
+# The window icon, as opposed to the .exe icon: Windows wants an icon for the
+# standalone's window class too. pugl registers its window class with
+# LoadIcon(NULL, IDI_APPLICATION), so without this the taskbar shows the
+# generic "application window" glyph even though the executable carries our
+# own icon (the .rc below). DGL has a hook for exactly this: when
+# DGL_WINDOWS_ICON_ID is defined it loads that numeric icon resource from the
+# executable on PUGL_REALIZE and installs it as the window class's icon
+# (dgl/src/WindowPrivateData.cpp). It only runs for windows that are not
+# embedded in a host, i.e. the standalone - plugin editors are unaffected.
+# It is a directory-wide definition rather than a target one because DGL is
+# compiled once into a shared dgl-* library, before any of the plugin targets
+# exist. Keep the id in sync with "#define IDI_ICON1" in resources/ampforge.rc.
+if(WIN32)
+  add_compile_definitions(DGL_WINDOWS_ICON_ID=1)
+endif()
+
 dpf_add_plugin(ampforge_main
   TARGETS jack lv2 vst3 clap
   USE_FILE_BROWSER
@@ -35,6 +51,20 @@ endif()
 # "not available" fallbacks - see StandaloneAudio.hpp's comment.
 if(TARGET ampforge_main-jack)
   target_sources(ampforge_main-jack PRIVATE StandaloneAudioHooks.cpp)
+  # The app icon. DPF has no notion of a Windows resource script, so the
+  # standalone executable just carries one itself; the plugin formats get
+  # nothing, because there the host draws the plugin's own artwork. windres
+  # resolves the .ico name through the include path rather than relative to
+  # the .rc, so the resources directory has to be listed here too.
+  if(WIN32)
+    target_sources(ampforge_main-jack PRIVATE resources/ampforge.rc)
+    target_include_directories(ampforge_main-jack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/resources")
+    # windres emits no dependency file for the .ico it embeds, so without this
+    # a regenerated icon would not re-link the executable: ninja sees the .rc
+    # unchanged and happily keeps the old bitmap in the binary.
+    set_source_files_properties(resources/ampforge.rc PROPERTIES
+      OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/ampforge.ico")
+  endif()
   # The bridge dlopen()s libjack directly (see StandaloneAudioHooks.cpp)
   # instead of using DPF's jackbridge, which would silently fall back to a
   # second native audio stream when no JACK server is running.

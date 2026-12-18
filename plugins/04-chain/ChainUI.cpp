@@ -3778,27 +3778,83 @@ private:
         restore();
         restore();
 
-        // Flying furnace sparks (short round-capped strokes, not decorative
-        // sparkles): hammer-scale embers thrown up-left from the hot metal.
-        const float sparkWidths[4] = {0.85f, 0.72f, 0.60f, 0.55f};
-        const Color sparkColors[4] = {Color(255, 193, 77), Color(255, 150, 54),
-                                      Color(255, 210, 122), Color(255, 122, 26)};
-        const float sparks[4][4] = {{9.2f, 10.4f, 11.4f, 8.8f},
-                                    {7.4f, 13.8f, 8.3f, 11.5f},
-                                    {11.2f, 13.2f, 12.0f, 11.5f},
-                                    {6.0f, 8.6f, 7.4f, 7.6f}};
+        // Flying furnace sparks: a tight burst of molten embers thrown off the
+        // point where the hot neck bites the anvil face. The first version drew
+        // four round-capped sticks fanned out over the empty tile, which read as
+        // detached orange ticks the larger the mark was drawn - a spark is not a
+        // bar, it is a bright molten head dragging a short cooling trail behind
+        // it. So every ember below is a thin tail behind a glowing head, all of
+        // them radiating from that one contact point, shrinking and cooling
+        // (white-yellow -> amber -> dim orange) as they fly away.
+        //
+        // {tailX, tailY, headX, headY, tailWidth, headRadius, molten core}, on
+        // the same 30x30 grid the rest of the mark uses.
+        struct Ember
+        {
+            float tailX, tailY, headX, headY, tailWidth, headRadius;
+            Color core;
+        };
+        const Ember embers[] = {
+            {14.70f, 16.75f, 13.85f, 16.05f, 0.15f, 0.155f, Color(255, 246, 216)},
+            {14.30f, 17.05f, 13.25f, 16.55f, 0.13f, 0.130f, Color(255, 240, 196)},
+            {15.15f, 16.35f, 14.75f, 15.35f, 0.13f, 0.140f, Color(255, 246, 216)},
+            {14.40f, 16.15f, 13.55f, 15.35f, 0.11f, 0.105f, Color(255, 233, 168)},
+            {13.70f, 16.60f, 12.75f, 15.85f, 0.10f, 0.095f, Color(255, 223, 156)},
+            {15.60f, 16.90f, 16.05f, 16.15f, 0.10f, 0.095f, Color(255, 223, 156)},
+            {13.35f, 15.90f, 12.45f, 15.05f, 0.08f, 0.080f, Color(255, 214, 142)},
+            {15.25f, 15.50f, 15.00f, 14.55f, 0.08f, 0.080f, Color(255, 214, 142)},
+            {15.85f, 17.00f, 16.60f, 16.60f, 0.07f, 0.070f, Color(255, 202, 126)},
+        };
+
+        // Trails first, so the glowing heads drawn below sit on top of their
+        // blunt ends instead of showing a seam.
         lineCap(ROUND);
-        for (int i = 0; i < 4; ++i)
+        for (const auto& ember : embers)
         {
             beginPath();
-            moveTo(x + sparks[i][0] * s, y + sparks[i][1] * s);
-            lineTo(x + sparks[i][2] * s, y + sparks[i][3] * s);
-            strokeWidth(sparkWidths[i] * s);
-            strokeColor(sparkColors[i]);
+            moveTo(x + ember.tailX * s, y + ember.tailY * s);
+            lineTo(x + ember.headX * s, y + ember.headY * s);
+            strokeWidth(ember.tailWidth * s);
+            strokeColor(Color(255, 154, 46, 0.55f));
             stroke();
             closePath();
         }
         lineCap(BUTT);
+
+        // Then the heads: a soft bloom with the white-hot core on top. NanoVG
+        // has no blur filter, so the bloom is a radial gradient fading out at
+        // twice the core radius - the same trick the neck's halo uses above.
+        for (const auto& ember : embers)
+        {
+            const float headX = x + ember.headX * s, headY = y + ember.headY * s;
+            const float bloom = ember.headRadius * 2.0f * s;
+            beginPath();
+            circle(headX, headY, bloom);
+            fillPaint(radialGradient(headX, headY, 0.0f, bloom,
+                                     Color(255, 179, 71, 0.95f), Color(255, 138, 31, 0.0f)));
+            fill();
+            closePath();
+            beginPath();
+            circle(headX, headY, ember.headRadius * s);
+            fillColor(ember.core);
+            fill();
+            closePath();
+        }
+
+        // The strike itself: the neck's hot base sinks into the face and lights
+        // it. Without this the burst reads as decoration floating next to the
+        // neck rather than as something the neck is throwing off.
+        beginPath();
+        ellipse(x + 15.35f * s, y + 17.35f * s, 0.95f * s, 0.33f * s);
+        fillPaint(radialGradient(x + 15.35f * s, y + 17.35f * s, 0.0f, 0.95f * s,
+                                 Color(255, 178, 70, 0.50f), Color(255, 138, 31, 0.0f)));
+        fill();
+        closePath();
+        beginPath();
+        ellipse(x + 15.35f * s, y + 17.32f * s, 0.30f * s, 0.13f * s);
+        fillColor(Color(255, 246, 216, 0.85f));
+        fill();
+        closePath();
     }
 
     void drawTopBar(float width)
