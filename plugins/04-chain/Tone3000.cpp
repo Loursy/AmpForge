@@ -1267,8 +1267,11 @@ public:
 
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK); // 127.0.0.1 only
-        address.sin_port = 0;                              // ephemeral port
+        // No leading `::` on htonl/ntohs: they are plain functions on
+        // Windows and Linux, but macros on macOS (<sys/_endian.h>), where
+        // `::htonl(...)` would expand into an invalid `::__DARWIN_OSSwap...`.
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // 127.0.0.1 only
+        address.sin_port = 0;                             // ephemeral port
         if (::bind(handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
         {
             stop();
@@ -1291,7 +1294,7 @@ public:
             stop();
             return false;
         }
-        portNumber = static_cast<int>(::ntohs(bound.sin_port));
+        portNumber = static_cast<int>(ntohs(bound.sin_port));
         return portNumber > 0;
     }
 
