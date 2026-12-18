@@ -196,6 +196,13 @@ static constexpr float kRemoveSize       = 16.0f;
 static constexpr float kKnobDragSensitivity = 220.0f;
 static constexpr float kValueAnimSpeed   = 16.0f; // 1/s, exponential ease for knob values
 static constexpr float kModuleAnimSpeed  = 11.0f; // 1/s, exponential ease for card add/remove
+// 1/s, exponential ease for a card gliding from the slot it just left (or
+// was dropped at) into its new one - see moduleAnimOffset. Faster than the
+// add/remove fade so a drag reorder feels snappy rather than floaty.
+static constexpr float kModuleSlideSpeed = 18.0f;
+// "Not on the rack" sentinel for a pre-reflow visual-Y snapshot; real card
+// Ys are small finite numbers around the rack, never anywhere near this.
+static constexpr float kNoVisualY        = -1.0e9f;
 static constexpr float kDropdownAnimSpeed = 20.0f; // 1/s, exponential ease for the preset dropdown
 static constexpr float kAnimSnapEpsilon  = 0.001f;
 static constexpr float kDropdownRowH     = 28.0f;
@@ -679,6 +686,7 @@ public:
         std::fill(std::begin(displayValues), std::end(displayValues), 0.0f);
         std::fill(std::begin(moduleAlpha), std::end(moduleAlpha), 1.0f);
         std::fill(std::begin(moduleRemoving), std::end(moduleRemoving), false);
+        std::fill(std::begin(moduleAnimOffset), std::end(moduleAnimOffset), 0.0f);
         lastFrameTime = std::chrono::steady_clock::now();
         loadCustomPresets();
         loadFactoryOverrides();
@@ -911,14 +919,49 @@ protected:
                 const int onParam = kPedalDefs[i].onParam;
                 if (onParam >= 0)
                 {
+                    // Snapshot where every card is drawn before this card
+                    // leaves the chain, so the cards below can glide up to
+                    // close the gap instead of snapping a full slot.
+                    float oldY[kPedalDefCount];
+                    snapshotModuleVisualY(oldY);
                     editParameter(onParam, true);
                     setParameterValue(onParam, 0.0f);
                     paramValues[onParam] = 0.0f;
                     editParameter(onParam, false);
+                    moduleAnimOffset[i] = 0.0f;
+                    shiftModuleOffsetsAfterReflow(oldY, -1);
+                    if (settlingModuleIndex == i)
+                        settlingModuleIndex = -1;
                 }
                 anyChanged = true;
             }
         }
+
+        // Cards shifted to a new slot (a drag reorder, or an add/remove in
+        // the middle) glide there instead of teleporting: moduleAnimOffset
+        // is the leftover distance from their previous drawn position and
+        // decays to zero here. See shiftModuleOffsetsAfterReflow().
+        const float slideStep = 1.0f - std::exp(-dt * kModuleSlideSpeed);
+        for (int i = 0; i < kPedalDefCount; ++i)
+        {
+            float& offset = moduleAnimOffset[i];
+            if (std::fabs(offset) > 0.05f)
+            {
+                offset -= offset * slideStep;
+                if (std::fabs(offset) <= 0.05f)
+                    offset = 0.0f;
+                anyChanged = true;
+            }
+            else if (offset != 0.0f)
+            {
+                offset = 0.0f;
+                anyChanged = true;
+            }
+        }
+        // The settled card no longer needs its "picked up" shadow once the
+        // glide into its slot has finished.
+        if (settlingModuleIndex >= 0 && moduleAnimOffset[settlingModuleIndex] == 0.0f)
+            settlingModuleIndex = -1;
 
         if (saveToastAlpha > 0.0f)
         {
@@ -1347,10 +1390,10 @@ protected:
                 }
                 if (draggingModuleIndex >= 0)
                 {
-                    editParameter(kPedalDefs[draggingModuleIndex].positionParam, false);
-                    draggingModuleIndex = -1;
+                    finishModuleDrag();
                     repaint();
                 }
+                pendingModuleDragIndex = -1;
                 if (draggingKnobPedal >= 0)
                 {
                     editParameter(resolveKnob(draggingKnobPedal, draggingKnobIndex).paramIndex, false);
@@ -1475,15 +1518,20 @@ protected:
             const PedalDef& def = kPedalDefs[pedalIndex];
             const float moduleH = kPedalCardH;
             const float moduleW = rackModuleWidth(getWidth());
+            // Hit-test where the card is actually drawn, including any
+            // in-flight reflow glide (moduleAnimOffset) - otherwise a knob
+            // clicked mid-slide would land on whichever card now occupies
+            // the old layout slot instead.
+            const float cardY = y + moduleAnimOffset[pedalIndex];
 
-            if (my >= y && my < y + moduleH && mx >= kModuleLeft && mx <= kModuleLeft + moduleW)
+            if (my >= cardY && my < cardY + moduleH && mx >= kModuleLeft && mx <= kModuleLeft + moduleW)
             {
                 // The bypass rocker+LED toggle in the header (see
                 // drawModuleCard()/drawHeaderToggle()) - a rect hit
                 // region matching what's actually drawn there, sitting
                 // just left of the remove button.
                 const float toggleX = kModuleLeft + moduleW - kRemoveSize - 12.0f - 10.0f - kHeaderToggleW;
-                const float toggleY = y + (kModuleHeaderH - kHeaderToggleH) * 0.5f;
+                const float toggleY = cardY + (kModuleHeaderH - kHeaderToggleH) * 0.5f;
                 if (mx >= toggleX - 4.0f && mx <= toggleX + kHeaderToggleW + 4.0f &&
                     my >= toggleY - 4.0f && my <= toggleY + kHeaderToggleH + 4.0f)
                 {
@@ -1498,7 +1546,7 @@ protected:
                 }
 
                 const float rx = kModuleLeft + moduleW - kRemoveSize - 12.0f;
-                const float ry = y + (kModuleHeaderH - kRemoveSize) * 0.5f;
+                const float ry = cardY + (kModuleHeaderH - kRemoveSize) * 0.5f;
                 if (mx >= rx && mx <= rx + kRemoveSize && my >= ry && my <= ry + kRemoveSize)
                 {
                     togglePedalPresence(pedalIndex);
@@ -1510,7 +1558,7 @@ protected:
                     // Same graph rect drawEqCurve() draws into - see its
                     // own call in drawModuleCard().
                     const float gx = kModuleLeft + 16.0f;
-                    const float gy = y + kModuleHeaderH + 6.0f;
+                    const float gy = cardY + kModuleHeaderH + 6.0f;
                     const float gw = moduleW - 32.0f;
                     const float gh = kKnobAreaH - 12.0f;
                     for (int i = 0; i < 3; ++i)
@@ -1534,7 +1582,7 @@ protected:
                 }
                 else
                 {
-                    const float knobCenterY = y + kModuleHeaderH + kKnobCenterYOffset;
+                    const float knobCenterY = cardY + kModuleHeaderH + kKnobCenterYOffset;
                     float knobX = kModuleLeft + 50.0f;
                     for (size_t k = 0; k < def.knobs.size(); ++k)
                     {
@@ -1592,10 +1640,18 @@ protected:
                     }
                 }
 
-                draggingModuleIndex = pedalIndex;
-                dragModuleGrabOffsetY = my - y;
-                dragModuleCurrentY = y;
-                editParameter(def.positionParam, true);
+                // Any other press on the card only arms a potential drag:
+                // nothing moves, no Position edit gesture opens and the
+                // chain order stays put until the pointer actually travels
+                // past kDragThreshold - see onMotion(). Previously the card
+                // was marked dragged on mousedown itself, which made the
+                // rest of the rack close the gap (and even fling the held
+                // card to the end on the first 1px jitter) before the user
+                // had really dragged anything.
+                pendingModuleDragIndex = pedalIndex;
+                pendingModuleDragStartX = mx;
+                pendingModuleDragStartY = my;
+                pendingModuleDragCardStartY = cardY;
                 return true;
             }
 
@@ -1679,72 +1735,29 @@ protected:
             return true;
         }
 
+        // A press on a card body only becomes a reorder drag after the
+        // pointer travels past the same threshold the palette drag uses.
+        // Below it the press is consumed and nothing on the rack moves.
+        if (pendingModuleDragIndex >= 0 && draggingModuleIndex < 0)
+        {
+            const float dx = mx - pendingModuleDragStartX;
+            const float dy = my - pendingModuleDragStartY;
+            if (dx * dx + dy * dy <= kDragThreshold * kDragThreshold)
+                return true;
+            beginModuleDrag(my);
+        }
+
         if (draggingModuleIndex >= 0)
         {
-            // The card itself floats and follows the cursor (drawRack()
-            // draws it separately, on top, at dragModuleCurrentY) instead of
-            // staying pinned in its slot until a swap happens - that's what
-            // made the old behavior not actually feel like drag-and-drop.
+            // The held card floats under the cursor; it keeps its grab
+            // point on the pointer. Its slot stays as a visible landing
+            // well in the rack, and updateModuleDragTarget() only moves
+            // the card to a neighbouring slot once its centre actually
+            // crosses that slot's centre - other cards glide out of the
+            // way via moduleAnimOffset instead of jumping when the press
+            // first lands.
             dragModuleCurrentY = my - dragModuleGrabOffsetY;
-
-            const float moduleH = kPedalCardH;
-            const float draggedCenterY = dragModuleCurrentY + moduleH * 0.5f;
-
-            // Where the floating card's center currently sits among the
-            // OTHER cards (stacked as if the dragged one weren't there)
-            // decides where it will land - the rest of the rack reflows
-            // live to open up a gap there, instead of a single pairwise swap.
-            std::vector<int> others;
-            for (int p : getActiveOrder())
-                if (p != draggingModuleIndex)
-                    others.push_back(p);
-
-            int insertAt = static_cast<int>(others.size());
-            float oy = kPedalRackTop + scrollOffset;
-            for (size_t i = 0; i < others.size(); ++i)
-            {
-                if (draggedCenterY < oy + moduleH * 0.5f)
-                {
-                    insertAt = static_cast<int>(i);
-                    break;
-                }
-                oy += moduleH + kModuleGap;
-            }
-
-            others.insert(others.begin() + insertAt, draggingModuleIndex);
-
-            for (size_t i = 0; i < others.size(); ++i)
-            {
-                const int posParam = kPedalDefs[others[i]].positionParam;
-                const float newPos = static_cast<float>(i);
-                if (paramValues[posParam] != newPos)
-                {
-                    // The dragged pedal's own position param already has an
-                    // open edit gesture from onMouse's drag-start (and gets
-                    // closed at drag-end) - but every OTHER pedal reflowed
-                    // out of its way here was, until this fix, getting
-                    // setParameterValue() with no editParameter() bracket at
-                    // all. That's outside the begin/end-edit contract hosts
-                    // expect around an automatable parameter change, and at
-                    // least some hosts silently drop or reorder an edit sent
-                    // that way relative to properly-bracketed ones - under a
-                    // fast drag that could leave two pedals' Position
-                    // parameters holding the same value on the DSP side,
-                    // which EffectChain::rebuildOrder()'s std::sort (not a
-                    // stable sort) then breaks the tie between arbitrarily,
-                    // i.e. exactly "reordering pedals scrambles the signal
-                    // chain". Bracket every one of these instant, one-shot
-                    // writes the same way addPedalAtDefaultPosition() below
-                    // already does for its own single position write.
-                    if (others[i] != draggingModuleIndex)
-                        editParameter(posParam, true);
-                    setParameterValue(posParam, newPos);
-                    paramValues[posParam] = newPos;
-                    if (others[i] != draggingModuleIndex)
-                        editParameter(posParam, false);
-                }
-            }
-
+            updateModuleDragTarget();
             repaint();
             return true;
         }
@@ -2492,7 +2505,9 @@ private:
         {
             moduleRemoving[i] = false;
             moduleAlpha[i] = 1.0f;
+            moduleAnimOffset[i] = 0.0f;
         }
+        settlingModuleIndex = -1;
         repaint();
     }
 
@@ -3271,6 +3286,13 @@ private:
     // drag it anywhere afterward.
     void addPedalAtDefaultPosition(int pedalIndex)
     {
+        // Where the cards are drawn before this one joins the chain, so the
+        // ones pushed down by its insertion can glide there (see
+        // shiftModuleOffsetsAfterReflow()). Captured before the On param
+        // flips below, while this pedal is still absent from the rack.
+        float oldY[kPedalDefCount];
+        snapshotModuleVisualY(oldY);
+
         moduleRemoving[pedalIndex] = false;
 
         const int onParam = kPedalDefs[pedalIndex].onParam;
@@ -3328,6 +3350,13 @@ private:
             }
         }
 
+        // Cards that were pushed to a later slot glide out of the way; the
+        // new pedal itself starts at its own slot and just fades/slides in
+        // (oldY[pedalIndex] is kNoVisualY, so it is left untouched).
+        shiftModuleOffsetsAfterReflow(oldY, -1);
+        moduleAnimOffset[pedalIndex] = 0.0f;
+        if (settlingModuleIndex == pedalIndex)
+            settlingModuleIndex = -1;
         moduleAlpha[pedalIndex] = 0.0f; // animate it fading/sliding in
     }
 
@@ -3389,10 +3418,190 @@ private:
             const float moduleH = kPedalCardH;
             if (p != pedalIndex && my >= y && my < y + moduleH)
             {
+                float oldY[kPedalDefCount];
+                snapshotModuleVisualY(oldY);
                 swapPositions(pedalIndex, p);
+                // The dropped-in card starts at the target slot while fading
+                // in; the card it displaced glides down from where it was.
+                shiftModuleOffsetsAfterReflow(oldY, pedalIndex);
                 break;
             }
             y += moduleH + kModuleGap;
+        }
+    }
+
+    // ---------------- Card drag-reorder layout bookkeeping ----------------
+    //
+    // Reordering is FLIP-style: the chain layout is always the live, dense
+    // Position-param order, and every card additionally carries
+    // moduleAnimOffset - the leftover pixel distance between where it is
+    // currently drawn and where its layout slot says it should be. When a
+    // reorder changes slots, the displaced cards keep their old visual Y by
+    // taking the delta as offset (so nothing teleports on screen), and
+    // uiIdle() eases every offset back to zero so they glide into place.
+    // Only the card under the cursor follows the pointer directly.
+
+    // Current drawn top-Y of every active card (kNoVisualY when off-rack).
+    void snapshotModuleVisualY(float outY[kPedalDefCount]) const
+    {
+        for (int i = 0; i < kPedalDefCount; ++i)
+            outY[i] = kNoVisualY;
+        const std::vector<int> order = getActiveOrder();
+        const float baseY = kPedalRackTop + scrollOffset;
+        const float stride = kPedalCardH + kModuleGap;
+        for (size_t slot = 0; slot < order.size(); ++slot)
+        {
+            const int p = order[slot];
+            outY[p] = baseY + static_cast<float>(slot) * stride + moduleAnimOffset[p];
+        }
+    }
+
+    // Called right after position params changed to a new order: re-anchors
+    // every card that existed before (oldY[p] != kNoVisualY) at its old
+    // visual Y by absorbing the slot delta into moduleAnimOffset. skipPedal
+    // is left alone for the card that is following the cursor or fading in
+    // at its own fresh slot. Calling this again while an earlier glide is
+    // still in flight is fine - the new delta stacks on whatever offset is
+    // left, so rapid swaps during one drag stay continuous.
+    void shiftModuleOffsetsAfterReflow(const float oldY[kPedalDefCount], int skipPedal)
+    {
+        const std::vector<int> order = getActiveOrder();
+        const float baseY = kPedalRackTop + scrollOffset;
+        const float stride = kPedalCardH + kModuleGap;
+        for (size_t slot = 0; slot < order.size(); ++slot)
+        {
+            const int p = order[slot];
+            if (p == skipPedal || oldY[p] == kNoVisualY)
+                continue;
+            moduleAnimOffset[p] = oldY[p] - (baseY + static_cast<float>(slot) * stride);
+        }
+    }
+
+    // The press has travelled past kDragThreshold: lift the armed card and
+    // open its Position edit gesture. Nothing in the rack moves yet - the
+    // card takes its floating Y from the pointer delta so there is no jump
+    // at the moment the drag activates, and its layout slot stays reserved
+    // as the landing well (drawRack() skips drawing it there but keeps the
+    // slot in the stack, so the cards above/below it don't close up).
+    void beginModuleDrag(float my)
+    {
+        const int pedalIndex = pendingModuleDragIndex;
+        pendingModuleDragIndex = -1;
+        if (pedalIndex < 0)
+            return;
+
+        draggingModuleIndex = pedalIndex;
+        dragModuleGrabOffsetY = pendingModuleDragStartY - pendingModuleDragCardStartY;
+        dragModuleCurrentY = my - dragModuleGrabOffsetY;
+        // The landing well sits at the true layout slot, independent of any
+        // leftover settle offset this card might still have had.
+        moduleAnimOffset[pedalIndex] = 0.0f;
+        if (settlingModuleIndex == pedalIndex)
+            settlingModuleIndex = -1;
+        editParameter(kPedalDefs[pedalIndex].positionParam, true);
+    }
+
+    // Live reorder while a card is held: move it only to the slot whose
+    // centre the card's centre is nearest to. Because a slot is reserved for
+    // the held card the moment a drag starts, the initial target equals its
+    // current slot and nothing shifts for a small wiggle - the rack reflows
+    // only once the card really crosses a neighbour's centre, and then those
+    // neighbours glide via moduleAnimOffset instead of jumping.
+    void updateModuleDragTarget()
+    {
+        const int pedalIndex = draggingModuleIndex;
+        if (pedalIndex < 0)
+            return;
+
+        std::vector<int> order = getActiveOrder();
+        const int count = static_cast<int>(order.size());
+        int currentSlot = -1;
+        for (int i = 0; i < count; ++i)
+        {
+            if (order[static_cast<std::size_t>(i)] == pedalIndex)
+                currentSlot = i;
+        }
+        if (count < 2 || currentSlot < 0)
+            return;
+
+        const float baseY = kPedalRackTop + scrollOffset;
+        const float stride = kPedalCardH + kModuleGap;
+        const float draggedCenterY = dragModuleCurrentY + kPedalCardH * 0.5f;
+        const float nearestSlot = (draggedCenterY - (baseY + kPedalCardH * 0.5f)) / stride;
+        int targetSlot = static_cast<int>(std::lround(nearestSlot));
+        targetSlot = std::max(0, std::min(count - 1, targetSlot));
+        if (targetSlot == currentSlot)
+            return;
+
+        // Capture where every card is drawn before the swap so the cards
+        // that get displaced glide from their old positions.
+        float oldY[kPedalDefCount];
+        snapshotModuleVisualY(oldY);
+
+        order.erase(order.begin() + currentSlot);
+        order.insert(order.begin() + targetSlot, pedalIndex);
+
+        for (int slot = 0; slot < count; ++slot)
+        {
+            const int p = order[static_cast<std::size_t>(slot)];
+            const int posParam = kPedalDefs[p].positionParam;
+            const float newPos = static_cast<float>(slot);
+            if (paramValues[posParam] == newPos)
+                continue;
+            // The dragged pedal's own Position param already has an open
+            // edit gesture (beginModuleDrag() opened it, finishModuleDrag()
+            // closes it). Every OTHER pedal reflowed out of the way is an
+            // instant one-shot write and must be bracketed with its own
+            // editParameter() pair: sending setParameterValue() outside a
+            // begin/end-edit gesture can be dropped or reordered by hosts,
+            // and under a fast drag that left two pedals sharing one
+            // Position value on the DSP side - EffectChain::rebuildOrder()'s
+            // std::sort (not stable) then broke the tie arbitrarily, i.e.
+            // "reordering pedals scrambles the signal chain".
+            if (p != pedalIndex)
+                editParameter(posParam, true);
+            setParameterValue(posParam, newPos);
+            paramValues[posParam] = newPos;
+            if (p != pedalIndex)
+                editParameter(posParam, false);
+        }
+
+        shiftModuleOffsetsAfterReflow(oldY, pedalIndex);
+    }
+
+    // Released: close the Position edit gesture and hand the card's floating
+    // Y over to moduleAnimOffset (relative to its new layout slot), so it
+    // glides into the landing well instead of snapping there. uiIdle() eases
+    // that offset to zero and clears the lifted-shadow state.
+    void finishModuleDrag()
+    {
+        if (draggingModuleIndex < 0)
+            return;
+        const int pedalIndex = draggingModuleIndex;
+        draggingModuleIndex = -1;
+        editParameter(kPedalDefs[pedalIndex].positionParam, false);
+
+        const std::vector<int> order = getActiveOrder();
+        const float baseY = kPedalRackTop + scrollOffset;
+        const float stride = kPedalCardH + kModuleGap;
+        float targetY = dragModuleCurrentY;
+        for (size_t slot = 0; slot < order.size(); ++slot)
+        {
+            if (order[slot] == pedalIndex)
+            {
+                targetY = baseY + static_cast<float>(slot) * stride;
+                break;
+            }
+        }
+        moduleAnimOffset[pedalIndex] = dragModuleCurrentY - targetY;
+        if (std::fabs(moduleAnimOffset[pedalIndex]) <= 0.05f)
+        {
+            moduleAnimOffset[pedalIndex] = 0.0f;
+            settlingModuleIndex = -1;
+        }
+        else
+        {
+            settlingModuleIndex = pedalIndex;
         }
     }
 
@@ -6258,12 +6467,55 @@ private:
 
         const std::vector<int> order = getActiveOrder();
         const float moduleH = kPedalCardH;
-        float y = kPedalRackTop + scrollOffset;
+        const float stride = moduleH + kModuleGap;
+        const float baseY = kPedalRackTop + scrollOffset;
+
+        // Animated top-Y of every live slot. A card always owns its layout
+        // slot - including the held card, whose slot stays open as the
+        // landing well instead of the rest of the rack closing up around it
+        // the instant it is picked up. moduleAnimOffset is added on top so
+        // cards displaced by a reorder glide from their previous position
+        // (see shiftModuleOffsetsAfterReflow()) and a just-dropped card
+        // glides from the cursor into its slot.
+        std::vector<float> slotY(order.size());
+        int draggingSlot = -1;
+        int settlingSlot = -1;
+        for (size_t slot = 0; slot < order.size(); ++slot)
+        {
+            const int pedalIndex = order[slot];
+            slotY[slot] = baseY + static_cast<float>(slot) * stride + moduleAnimOffset[pedalIndex];
+            if (pedalIndex == draggingModuleIndex)
+                draggingSlot = static_cast<int>(slot);
+            if (pedalIndex == settlingModuleIndex)
+                settlingSlot = static_cast<int>(slot);
+        }
 
         save();
         // Clipped to the rack's own top, so a scrolled-up pedal card can't
         // visually draw above where the rack starts.
         scissor(kModuleLeft - 10.0f, kPedalRackTop, moduleW + 20.0f, height - kPedalRackTop);
+
+        // Landing well: the open slot the held card will drop into, marked
+        // with a quiet dark inset and a faint rim in the card's accent color
+        // so the reorder target is obvious while dragging. It sits at the
+        // pure layout slot (not the floating Y) and moves as the card is
+        // dragged past its neighbours.
+        if (draggingSlot >= 0)
+        {
+            const float wellY = baseY + static_cast<float>(draggingSlot) * stride;
+            const Color accent = kPedalDefs[draggingModuleIndex].accent;
+            beginPath();
+            roundedRect(kModuleLeft + 2.0f, wellY + 2.0f, moduleW - 4.0f, moduleH - 4.0f, 9.0f);
+            fillColor(Color(0, 0, 0, 0.22f));
+            fill();
+            closePath();
+            beginPath();
+            roundedRect(kModuleLeft + 2.0f, wellY + 2.0f, moduleW - 4.0f, moduleH - 4.0f, 9.0f);
+            strokeWidth(1.4f);
+            strokeColor(accent.withAlpha(0.40f));
+            stroke();
+            closePath();
+        }
 
         // Signal-flow patch cable, one segment per gap between adjacent
         // cards. Every link is the same sober black rubber cable (the user
@@ -6273,42 +6525,54 @@ private:
         // a pedal is bypassed: audio still passes through unprocessed in
         // this codebase, so the link stays visually intact and the card's
         // own switch/LED carries the bypass state. See drawCableConnector().
+        // Cables follow the animated slotY so they stretch/move with a card
+        // that is gliding. While a card is held, its slot is a hole: the
+        // cable chain breaks there (a connector would just be noise chasing
+        // the cursor, and bridging across the hole would draw a link that
+        // doesn't exist once the card lands there). `flip` alternates by
+        // slot parity rather than cable count so a card moving past others
+        // doesn't flip the remaining cables.
         float prevBottomY = kRackTop;
         bool hasPrevCard = false;
-        int linkIndex = 0;
-
-        for (int pedalIndex : order)
+        for (size_t slot = 0; slot < order.size(); ++slot)
         {
-            // The dragged card is drawn separately, floating on top, after
-            // the rest of the stack - and skipped here without advancing y,
-            // so the other cards close up around wherever it would land.
-            // No cable is drawn to/from it either - its position is
-            // transient while being dragged, a connector would just be
-            // noise following the cursor.
+            const int pedalIndex = order[slot];
             if (pedalIndex == draggingModuleIndex)
+            {
+                hasPrevCard = false;
                 continue;
+            }
 
-            const PedalDef& def = kPedalDefs[pedalIndex];
             // Patch cable from the previous card's bottom edge to this
             // card's top edge. The first visible card is the head of the
             // chain, so nothing is drawn above it - a connector hanging off
             // the rack's top edge only looked like a stray arrow pinned to
             // the header when the rack was scrolled.
             if (hasPrevCard)
-                drawCableConnector(kModuleLeft + moduleW * 0.5f, prevBottomY, y,
-                                   moduleAlpha[pedalIndex], (linkIndex++ % 2) == 1);
+                drawCableConnector(kModuleLeft + moduleW * 0.5f, prevBottomY, slotY[slot],
+                                   moduleAlpha[pedalIndex], (slot % 2) == 0);
 
-            drawModuleCard(pedalIndex, y, moduleW);
-
-            prevBottomY = y + moduleH;
+            prevBottomY = slotY[slot] + moduleH;
             hasPrevCard = true;
-
-            y += moduleH + kModuleGap;
         }
+
+        // Settled cards first. A settling card (just released, gliding into
+        // its slot) is deferred to the end of the clipped pass so it stays
+        // on top of its neighbours while it travels; the held card is drawn
+        // after restore(), unclipped, at its floating Y.
+        for (size_t slot = 0; slot < order.size(); ++slot)
+        {
+            const int pedalIndex = order[slot];
+            if (pedalIndex == draggingModuleIndex || pedalIndex == settlingModuleIndex)
+                continue;
+            drawModuleCard(pedalIndex, slotY[slot], moduleW);
+        }
+        if (settlingSlot >= 0)
+            drawModuleCard(settlingModuleIndex, slotY[settlingSlot], moduleW);
 
         restore();
 
-        if (draggingModuleIndex >= 0)
+        if (draggingSlot >= 0)
             drawModuleCard(draggingModuleIndex, dragModuleCurrentY, moduleW);
 
         // The rack's own scrollbar - geometry shared with the drag
@@ -7713,7 +7977,7 @@ private:
             const Color baseAccent = isAmpCard ? ampAccentForType(ampTypeForCard) : def.accent;
             const StompShape effectiveShape = isAmpCard ? ampShapeForType(ampTypeForCard) : def.shape;
             const float moduleH = kPedalCardH;
-            const bool isDraggingThis = (pedalIndex == draggingModuleIndex);
+            const bool isLifted = (pedalIndex == draggingModuleIndex || pedalIndex == settlingModuleIndex);
             const bool isBypassed = (def.bypassParam >= 0) && (paramValues[def.bypassParam] > 0.5f);
             const float alpha = moduleAlpha[pedalIndex];
             const float drawY = y + (1.0f - alpha) * 16.0f; // slide in/out
@@ -7731,9 +7995,9 @@ private:
             // physically "picked up" off the rack rather than just outlined.
             // A plain soft-edged rect regardless of the card's own shape -
             // real shadows blur past any silhouette detail anyway.
-            const float shadowOffset = isDraggingThis ? 12.0f : 5.0f;
-            const float shadowFeather = isDraggingThis ? 26.0f : 14.0f;
-            const float shadowAlpha = isDraggingThis ? 0.75f : 0.5f;
+            const float shadowOffset = isLifted ? 12.0f : 5.0f;
+            const float shadowFeather = isLifted ? 26.0f : 14.0f;
+            const float shadowAlpha = isLifted ? 0.75f : 0.5f;
             beginPath();
             rect(kModuleLeft - 30.0f, drawY - 15.0f, moduleW + 60.0f, moduleH + 60.0f);
             fillPaint(boxGradient(kModuleLeft, drawY + shadowOffset, moduleW, moduleH, 10.0f, shadowFeather,
@@ -7770,7 +8034,7 @@ private:
                                     ampTypeForCard, cardAccent, alpha);
             }
 
-            if (isDraggingThis)
+            if (isLifted)
             {
                 beginPath();
                 stompboxOutline(kModuleLeft, drawY, moduleW, moduleH, effectiveShape);
@@ -8210,6 +8474,22 @@ private:
 
     float lastMouseX = -1.0f;
     float lastMouseY = -1.0f;
+
+    // Per-card visual offset (pixels) from its layout slot - see
+    // shiftModuleOffsetsAfterReflow() and drawRack(). Eased to zero in
+    // uiIdle() so reordered cards glide rather than jump.
+    float moduleAnimOffset[kPedalDefCount];
+    // Card currently gliding from the release point into its slot after a
+    // drag (gets the lifted shadow/rim until its offset reaches zero).
+    int settlingModuleIndex = -1;
+
+    // Press on a card body that may still turn into a reorder drag. Until
+    // the pointer travels past kDragThreshold nothing moves and no edit
+    // gesture is open; see onMouse()/onMotion()/beginModuleDrag().
+    int pendingModuleDragIndex = -1;
+    float pendingModuleDragStartX = 0.0f;
+    float pendingModuleDragStartY = 0.0f;
+    float pendingModuleDragCardStartY = 0.0f;
 
     int draggingModuleIndex = -1;
     float dragModuleGrabOffsetY = 0.0f;
