@@ -61,10 +61,11 @@ is the runbook for closing that gap.)
   (a fixed-interval second voice), Exciter (harmonic top-end
   brightener). See [The pedals](#the-pedals) below for what every knob
   on every one of them actually does.
-- **Vocal effects** — Autotune and De-esser sit in the same reorderable
-  chain as everything else, so a "vocal preset" is just Amp/Cabinet/NAM
-  turned off and these (plus Delay/Reverb, already generic enough to
-  double as vocal effects) turned on. Autotune is a classic "hard-tune"
+- **Vocal effects** — Autotune, De-esser, Doubler, Harmonizer and
+  Exciter sit in the same reorderable chain as everything else, so a
+  "vocal preset" is just Amp/Cabinet/NAM turned off and these (plus
+  Delay/Reverb, already generic enough to double as vocal effects)
+  turned on. Autotune is a classic "hard-tune"
   pitch corrector — snaps your voice to the nearest note in a chosen
   Key/Scale, with a Retune Speed knob going from a gentle glide to the
   instant, robotic T-Pain-style snap. De-esser tames harsh "s"/"sh"
@@ -94,11 +95,14 @@ is the runbook for closing that gap.)
 - **A/B compare** — snapshot the current chain into slot A or B and
   flip between them instantly while dialing in a tone.
 - **Drag-and-drop pedalboard UI** — add pedals from a palette, drag
-  them into the rack, reorder by dragging cards (other cards live-reflow
-  around wherever you're about to drop it), real footswitch-style
-  bypass separate from add/remove (bypassed pedals stay fully legible,
-  just desaturated to a dead-metal look with their LED dark, instead of
-  fading into a washed-out ghost of the card).
+  them into the rack, and reorder by dragging cards: a press only lifts
+  the card once the pointer actually travels past a small threshold, its
+  old slot stays open as a landing well, and neighbours glide out of the
+  way once the card's centre crosses theirs instead of jumping on press.
+  A separate header switch bypasses a pedal without removing it
+  (bypassed pedals stay fully legible, just desaturated to a dead-metal
+  look with their LED dark, instead of fading into a washed-out ghost of
+  the card).
 - **Noise Gate with an adjustable Range** — instead of slamming quiet
   passages to total silence, it attenuates by a Range you dial in
   (0–80dB), with hysteresis and a hold time so it doesn't choke a
@@ -381,7 +385,7 @@ before it ships.
 - **In Reaper**: add it from the FX browser like any other VST3 or CLAP
   plugin — it shows up as "AmpForge". Automate any knob, switch, or the
   pedal Position parameters directly from Reaper's automation lanes; the
-  7 factory presets are also available from Reaper's own plugin preset
+  3 factory presets are also available from Reaper's own plugin preset
   dropdown.
 - **In Carla / other LV2 hosts**: add it as an LV2 plugin named
   "AmpForge".
@@ -466,7 +470,7 @@ metadata; it doesn't send any machine or usage information.
 ### The pedals
 
 What each pedal does and what its knobs actually change, in plain terms
-(the same order they sit in on the default board):
+(roughly in recommended signal-chain order):
 
 - **Noise Gate** — quiets the signal between notes so hiss/hum doesn't
   ride along with high-gain distortion. **Thresh**: how quiet the signal
@@ -541,11 +545,32 @@ What each pedal does and what its knobs actually change, in plain terms
   the harsh part of an "s"). **Thresh**: how loud that band has to get
   before it kicks in. **Reduction**: the maximum amount it's allowed to
   turn that band down by.
+- **EQ** — a 3-band parametric EQ, separate from the Amp's own fixed
+  tone stack: **Low** shelf, **Mid** peak and **High** shelf, each with
+  its own **Freq** (40–500Hz, 200–5000Hz, 1–12kHz) and **Gain** (±15dB)
+  dragged as a point on the curve graph. Each band's Q is fixed — wide
+  shelves and a moderate peak.
+- **Doubler** — automatic double-tracking: layers a second, slightly
+  time-wandering copy of the take under the dry signal to thicken a
+  vocal without recording it twice. **Delay**: base offset between the
+  copies (5–50ms). **Depth**: how much the delay wobbles around it
+  (0–15ms). **Mix**: dry/wet blend.
+- **Harmonizer** — adds a second voice a fixed musical interval above
+  or below the input (a fifth, a third, an octave), mixed with the dry
+  signal — a simple "instant harmony" that doesn't need to track the
+  song's key. **Interval**: shift in semitones (-12 to +12). **Mix**:
+  dry/wet blend.
+- **Exciter** — brightens the top end by generating new harmonics in
+  the high band rather than just boosting an EQ shelf, for vocal "air"
+  and presence. **Freq**: where the harmonic band starts (1.5–14kHz).
+  **Amount**: how much of the harmonic-enhanced high band is layered on
+  top of the untouched dry signal.
 
-Every pedal also has an **On/off** toggle (adds/removes it from the
-board) and a **Bypass** footswitch (keeps it on the board, visible, but
-temporarily out of the signal path) — the same distinction a real
-pedalboard has between unplugging a pedal and just stepping on it.
+Add a pedal from its palette row and take it off the board with the
+**×** on its card; the header rocker switch is a **Bypass** that keeps
+the pedal on the board, visible, but temporarily out of the signal path
+(its LED goes dark and the card desaturates) — the same distinction a
+real pedalboard has between unplugging a pedal and just stepping on it.
 
 ### Exporting and importing presets
 
@@ -557,7 +582,7 @@ and their **Import** button's native file picker can load it straight
 back in as a custom preset. A whole copied-over `user_presets.txt` can
 be imported the same way. Imported presets are added to (or, if the
 name matches one already in your list, update) your custom presets;
-importing a file whose preset happens to be named after one of the 7
+importing a file whose preset happens to be named after one of the 3
 factory presets is skipped rather than silently shadowing it, since the
 dropdown has no way to show two same-named entries as distinct.
 
@@ -612,7 +637,7 @@ lists local `.nam` files it finds in your Desktop, Documents, Downloads
 and Music folders (and in the same four folders inside any top-level
 `OneDrive*` folder), tagged **On this PC**. Select a row to see its
 details on the right — architecture, sample rate, file size, modified
-date and full path — and click **Load into NAM** to put it straight
+date and file name — and click **Load into NAM** to put it straight
 into the slot. The scan only reads local files when the dialog is open,
 skips hidden/build/vendor folders, symlinks and anything past a small
 depth and file-count budget, and never uploads or changes anything.
@@ -630,15 +655,15 @@ copy to manage.
 - **Where the files go:** `~/.config/ampforge/models/` for `.nam`
   captures and `~/.config/ampforge/irs/` for IR WAVs. Files already
   there (including ones you dropped in by hand) show up in the
-  dialog's **Library** tab, with a one-click **Load** button. The
-  Library tab also lists `.nam` captures you already have in your
-  Desktop, Documents, Downloads and Music folders (plus the same four
-  folders inside any top-level `OneDrive*` folder) as **On this PC**
-  rows; selecting one shows its architecture, sample rate, size,
-  modified date and path, with **Load into NAM** and **Open folder**
-  acting on that file's own location. When nothing is selected,
-  **Open folder** opens AmpForge's download folder for the active
-  filter.
+  dialog's **Library** tab and load with **Load into NAM** /
+  **Load into Cabinet**. The Library tab also lists `.nam` captures you
+  already have in your Desktop, Documents, Downloads and Music folders
+  (plus the same four folders inside any top-level `OneDrive*` folder)
+  as **On this PC** rows; selecting one shows its architecture, sample
+  rate, file size, modified date and file name — **Load into NAM**
+  loads it into the slot and **Open folder** opens that file's own
+  folder. When nothing is selected, **Open folder** opens AmpForge's
+  download folder for the active filter.
 - **After the download:** the dialog finishes on a **Done** screen
   that confirms which slot the file is now active in (NAM or Cabinet)
   and where it was saved, with an **Open folder** shortcut. The chosen
