@@ -11,7 +11,7 @@
 # from the release's AmpForge-<version>-linux-x86_64.tar.gz.sha256 (or run
 # `updpkgsums` against the downloaded tarball).
 pkgname=ampforge-bin
-pkgver=0.7.0
+pkgver=0.7.1
 pkgrel=1
 pkgdesc="Guitar amp simulator plugin and standalone app (VST3, CLAP, LV2)"
 arch=('x86_64')
@@ -22,7 +22,7 @@ provides=('ampforge')
 conflicts=('ampforge' 'ampforge-git')
 options=('!strip' '!debug')
 source=("${url}/releases/download/v${pkgver}/AmpForge-${pkgver}-linux-x86_64.tar.gz")
-sha256sums=('d71181be7f729afb387fd6b422e5836c329ff6c0cc01d4ced6c3784de1324aa3')
+sha256sums=('f5d76d003eb5e735acd00f3f3bede4ac152aa7c8342a79c975444fbbdb1cd11b')
 
 package() {
     local src="AmpForge-${pkgver}-linux-x86_64"

@@ -1,6 +1,6 @@
 cask "ampforge" do
-  version "0.7.0"
-  sha256 "7a6d6e74515a33f75d55eea4942270b1a939c63096c51241a50d1de8983c7d89"
+  version "0.7.1"
+  sha256 "c095a4fe795b2b425932c303ddde9559c4a8bf6c128ab700f7891ad25c495c23"
 
   url "https://github.com/Loursy/AmpForge/releases/download/v#{version}/AmpForge-#{version}-macos.zip"
   name "AmpForge"
