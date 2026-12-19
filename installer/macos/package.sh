@@ -15,12 +15,12 @@ set -euo pipefail
 # AMPFORGE_VERSION, installer/linux/package.sh's VERSION and
 # installer/windows/ampforge.nsi's PRODUCT_VERSION by hand) but can be
 # overridden, the same way BUILD_DIR above can:
-#   VERSION=0.6.0 installer/macos/package.sh
+#   VERSION=0.7.0 installer/macos/package.sh
 # CI (.github/workflows/macos-build.yml) does exactly this on a tag push,
 # deriving VERSION from the git tag itself - so a *released* zip's version
 # always matches its tag with no hand-editing here required, and this
 # hardcoded fallback only actually matters for an untagged local/CI build.
-VERSION="${VERSION:-0.6.0}"
+VERSION="${VERSION:-0.7.0}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="$REPO_ROOT/${BUILD_DIR:-build-macos}"

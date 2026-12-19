@@ -10,7 +10,7 @@ cmake_minimum_required(VERSION 3.17)
 # installer scripts / .github workflows), while a local build keeps this
 # default - keep it in sync with installer/{linux,macos}/package.sh and
 # installer/windows/ampforge.nsi when bumping by hand.
-set(AMPFORGE_VERSION "0.6.0" CACHE STRING "AmpForge release version")
+set(AMPFORGE_VERSION "0.7.0" CACHE STRING "AmpForge release version")
 project(AmpForge VERSION ${AMPFORGE_VERSION})
 
 # The RC language is what compiles a Windows resource script (.rc) - here just
