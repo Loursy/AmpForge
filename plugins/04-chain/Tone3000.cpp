@@ -1814,12 +1814,15 @@ namespace {
 //
 // - Only four well-known folders are walked (Desktop, Documents, Downloads,
 //   Music), plus the same four inside any OneDrive folder under the home
-//   directory. A full-home recursive search would hit the AmpForge build tree
-//   (whose _deps checkout ships example models), game/DAW caches and AppData,
-//   turning a quick scan into a multi-second disk crawl that lists files the
-//   user never asked for. The four folders are where people actually put
-//   downloaded NAM packs, and OneDrive is where Windows often *redirects*
-//   Desktop/Documents behind their back - so both spellings are needed.
+//   directory, plus whatever paths Linux's xdg-user-dirs recorded for those
+//   four folders in $XDG_CONFIG_HOME/user-dirs.dirs (localized names such as
+//   `~/Belgeler` or `~/İndirilenler`). A full-home recursive search would hit
+//   the AmpForge build tree (whose _deps checkout ships example models),
+//   game/DAW caches and AppData, turning a quick scan into a multi-second
+//   disk crawl that lists files the user never asked for. The four folders
+//   are where people actually put downloaded NAM packs, and OneDrive is
+//   where Windows often *redirects* Desktop/Documents behind their back - so
+//   both spellings are needed, and on Linux so are the XDG ones.
 // - Hidden entries and the obvious build/vendor folder names are skipped,
 //   and symlinks/junctions are not followed (both for loops and because a
 //   redirected folder would otherwise be walked twice).
@@ -1866,14 +1869,136 @@ bool shouldSkipLocalDir(const std::string& name)
            startsWithNoCase(lower, "out-of-tree");
 }
 
+// Decodes one KEY="value" assignment from ~/.config/user-dirs.dirs - the
+// shell-style file xdg-user-dirs-update writes on Linux desktops to record
+// where the user's localized folders actually live. Only $HOME/${HOME}
+// expansion and the usual backslash escapes inside double quotes are
+// handled; that is all xdg-user-dirs writes, and a full shell parser would
+// be the wrong tool for a config file we never execute. Returns false for a
+// missing key, an empty/disabled entry, or anything that does not resolve
+// to an absolute path (single-quoted values are taken literally).
+bool readXdgUserDir(const std::string& contents, const char* key, const std::string& home, std::string& out)
+{
+    std::size_t lineStart = 0;
+    while (lineStart <= contents.size())
+    {
+        std::size_t lineEnd = contents.find('\n', lineStart);
+        if (lineEnd == std::string::npos)
+            lineEnd = contents.size();
+        const std::string line = trim(contents.substr(lineStart, lineEnd - lineStart));
+        lineStart = lineEnd + 1;
+        if (line.empty() || line[0] == '#')
+            continue;
+
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos || trim(line.substr(0, eq)) != key)
+            continue;
+
+        std::string raw = trim(line.substr(eq + 1));
+        if (raw.size() >= 2 && raw.front() == '\'' && raw.back() == '\'')
+        {
+            out = raw.substr(1, raw.size() - 2);
+            return !out.empty() && out[0] == '/';
+        }
+        if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"')
+            raw = raw.substr(1, raw.size() - 2);
+
+        std::string value;
+        value.reserve(raw.size());
+        for (std::size_t i = 0; i < raw.size(); ++i)
+        {
+            if (raw[i] == '\\' && i + 1 < raw.size())
+            {
+                // Escaped character is literal, including a `\$` that must
+                // not start a $HOME expansion.
+                value += raw[++i];
+                continue;
+            }
+            if (raw[i] == '$')
+            {
+                if (raw.compare(i, 7, "${HOME}") == 0)
+                {
+                    value += home;
+                    i += 6;
+                    continue;
+                }
+                if (raw.compare(i, 5, "$HOME") == 0)
+                {
+                    const bool nameContinues =
+                        i + 5 < raw.size() &&
+                        (std::isalnum(static_cast<unsigned char>(raw[i + 5])) || raw[i + 5] == '_');
+                    if (!nameContinues)
+                    {
+                        value += home;
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+            value += raw[i];
+        }
+        out = value;
+        return !out.empty() && out[0] == '/';
+    }
+    return false;
+}
+
 std::vector<std::string> localScanRoots()
 {
     const std::string home = homeDir();
     static const char* const kCommonFolders[] = { "Desktop", "Documents", "Downloads", "Music" };
 
     std::vector<std::string> roots;
+    const auto normalizeRoot = [](std::string path) {
+        std::string normalized = std::filesystem::path(path).lexically_normal().string();
+        while (normalized.size() > 1 &&
+               (normalized.back() == '/' || normalized.back() == '\\'))
+            normalized.pop_back();
+        return normalized;
+    };
+    const std::string normalizedHome = normalizeRoot(home);
+    const auto addRoot = [&roots, &normalizedHome, &normalizeRoot](const std::string& path) {
+        if (path.empty())
+            return;
+        const std::string normalized = normalizeRoot(path);
+        // xdg-user-dirs disables a folder by pointing it at $HOME (possibly
+        // with a trailing slash); walking the whole home directory is
+        // exactly what this scan avoids. "/" is refused for the same reason.
+        if (normalized == normalizedHome || normalized == "/" || normalized == "\\")
+            return;
+        if (std::find(roots.begin(), roots.end(), normalized) == roots.end())
+            roots.push_back(normalized);
+    };
+
     for (const char* folder : kCommonFolders)
-        roots.push_back(home + "/" + folder);
+        addRoot(home + "/" + folder);
+
+#if !defined(_WIN32)
+    // Linux desktops localize the four well-known folders (`~/Belgeler`,
+    // `~/İndirilenler`, ...) and record the real paths in
+    // $XDG_CONFIG_HOME/user-dirs.dirs (normally ~/.config). Reading that
+    // file lets the Library find models inside the folders users actually
+    // see in their file manager, without spawning `xdg-user-dir` or
+    // assuming English names. English-named folders are still scanned
+    // above, for users who never ran xdg-user-dirs / have no such file.
+    const char* xdgConfigHome = std::getenv("XDG_CONFIG_HOME");
+    const std::string xdgConfigDir =
+        (xdgConfigHome && *xdgConfigHome) ? std::string(xdgConfigHome) : home + "/.config";
+    std::ifstream userDirs(xdgConfigDir + "/user-dirs.dirs", std::ios::binary);
+    if (userDirs.is_open())
+    {
+        const std::string contents((std::istreambuf_iterator<char>(userDirs)),
+                                   std::istreambuf_iterator<char>());
+        static const char* const kXdgKeys[] = {
+            "XDG_DESKTOP_DIR", "XDG_DOCUMENTS_DIR", "XDG_DOWNLOAD_DIR", "XDG_MUSIC_DIR"};
+        for (const char* key : kXdgKeys)
+        {
+            std::string dir;
+            if (readXdgUserDir(contents, key, home, dir))
+                addRoot(dir);
+        }
+    }
+#endif
 
     // OneDrive's own folder name is localized on some Windows installs
     // ("OneDrive", "OneDrive - Personal", "OneDrive - <company>"), but always
@@ -1892,7 +2017,7 @@ std::vector<std::string> localScanRoots()
             if (!startsWithNoCase(name, "onedrive"))
                 continue;
             for (const char* folder : kCommonFolders)
-                roots.push_back(item.path().string() + "/" + folder);
+                addRoot(item.path().string() + "/" + folder);
         }
     }
     return roots;

@@ -634,8 +634,10 @@ selected, including the metadata read out of the `.nam` header.
 You don't have to move captures into a special folder first. The
 **Library** tab of the NAM/Cabinet card's **TONE3000** button also
 lists local `.nam` files it finds in your Desktop, Documents, Downloads
-and Music folders (and in the same four folders inside any top-level
-`OneDrive*` folder), tagged **On this PC**. Select a row to see its
+and Music folders — on Linux including the localized folders configured
+through `xdg-user-dirs` (e.g. `~/Belgeler`, `~/İndirilenler`) — and in
+the same four folders inside any top-level `OneDrive*` folder, tagged
+**On this PC**. Select a row to see its
 details on the right — architecture, sample rate, file size, modified
 date and file name — and click **Load into NAM** to put it straight
 into the slot. The scan only reads local files when the dialog is open,
@@ -658,8 +660,10 @@ copy to manage.
   dialog's **Library** tab and load with **Load into NAM** /
   **Load into Cabinet**. The Library tab also lists `.nam` captures you
   already have in your Desktop, Documents, Downloads and Music folders
-  (plus the same four folders inside any top-level `OneDrive*` folder)
-  as **On this PC** rows; selecting one shows its architecture, sample
+  — on Linux including the localized folders from `xdg-user-dirs`
+  (`~/.config/user-dirs.dirs`) — plus the same four folders inside any
+  top-level `OneDrive*` folder, as **On this PC** rows; selecting one
+  shows its architecture, sample
   rate, file size, modified date and file name — **Load into NAM**
   loads it into the slot and **Open folder** opens that file's own
   folder. When nothing is selected, **Open folder** opens AmpForge's
