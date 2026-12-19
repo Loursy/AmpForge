@@ -1,8 +1,6 @@
 cask "ampforge" do
-  version "0.6.0"
-  # Replace with the digest from the release's
-  # AmpForge-<version>-macos.zip.sha256 before publishing.
-  sha256 "REPLACE_WITH_RELEASED_ZIP_SHA256"
+  version "0.7.0"
+  sha256 "7a6d6e74515a33f75d55eea4942270b1a939c63096c51241a50d1de8983c7d89"
 
   url "https://github.com/Loursy/AmpForge/releases/download/v#{version}/AmpForge-#{version}-macos.zip"
   name "AmpForge"
