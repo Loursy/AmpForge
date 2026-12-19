@@ -94,7 +94,7 @@ brew install --cask ./Casks/ampforge.rb
 installer's SHA-256, and its download URL:
 
 ```bash
-packaging/winget/generate.sh 0.7.0 <sha256> \
+packaging/winget/generate.sh 0.7.1 <sha256> \
   > /tmp/ampforge-winget.txt
 ```
 
@@ -102,8 +102,8 @@ The script prints the paths it wrote under `winget/manifests/`. Validate
 and submit from Windows with [wingetcreate](https://github.com/microsoft/winget-create):
 
 ```powershell
-winget validate --manifest .\packaging\winget\manifests\l\Loursy\AmpForge\0.7.0
-wingetcreate submit --token <github-token> .\packaging\winget\manifests\l\Loursy\AmpForge\0.7.0
+winget validate --manifest .\packaging\winget\manifests\l\Loursy\AmpForge\0.7.1
+wingetcreate submit --token <github-token> .\packaging\winget\manifests\l\Loursy\AmpForge\0.7.1
 ```
 
 The manifest declares `InstallerType: nullsoft` (the NSIS installer

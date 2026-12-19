@@ -64,12 +64,12 @@ codesign --verify --deep --strict --verbose=2 build-macos/bin/ampforge_main
 codesign --verify --deep --strict --verbose=2 build-macos/bin/ampforge_main.vst3
 
 # 3. Zip the same layout package.sh produces.
-ditto -c -k --keepParent build-macos/AmpForge-0.7.0-macos \
-  build-macos/AmpForge-0.7.0-macos.zip
+ditto -c -k --keepParent build-macos/AmpForge-0.7.1-macos \
+  build-macos/AmpForge-0.7.1-macos.zip
 
 # 4. Notarize and wait. `notarytool` needs a credential profile; create one
 #    once with `xcrun notarytool store-credentials ampforge-notary`.
-xcrun notarytool submit build-macos/AmpForge-0.7.0-macos.zip \
+xcrun notarytool submit build-macos/AmpForge-0.7.1-macos.zip \
   --keychain-profile ampforge-notary --wait
 
 # 5. Inspect the result even when the command exits 0.
@@ -93,13 +93,13 @@ mkdir -p "$STAGE/usr/local/bin" \
          "$STAGE/Library/Audio/Plug-Ins/CLAP" \
          "$STAGE/Library/Audio/Plug-Ins/LV2"
 
-install -m 755 build-macos/AmpForge-0.7.0-macos/bin/ampforge_main \
+install -m 755 build-macos/AmpForge-0.7.1-macos/bin/ampforge_main \
   "$STAGE/usr/local/bin/ampforge"
-cp -R build-macos/AmpForge-0.7.0-macos/bin/ampforge_main.vst3 \
+cp -R build-macos/AmpForge-0.7.1-macos/bin/ampforge_main.vst3 \
       "$STAGE/Library/Audio/Plug-Ins/VST3/"
-cp -R build-macos/AmpForge-0.7.0-macos/bin/ampforge_main.clap \
+cp -R build-macos/AmpForge-0.7.1-macos/bin/ampforge_main.clap \
       "$STAGE/Library/Audio/Plug-Ins/CLAP/"
-cp -R build-macos/AmpForge-0.7.0-macos/bin/ampforge_main.lv2 \
+cp -R build-macos/AmpForge-0.7.1-macos/bin/ampforge_main.lv2 \
       "$STAGE/Library/Audio/Plug-Ins/LV2/"
 
 # Sign again after staging: copying into a new location can break a
@@ -111,18 +111,18 @@ find "$STAGE" -type f \( -perm -111 -o -name '*.dylib' \) -print0 |
 
 pkgbuild --root "$STAGE" \
          --identifier com.ampforge.pkg \
-         --version 0.7.0 \
-         build-macos/AmpForge-0.7.0-macos.pkg
+         --version 0.7.1 \
+         build-macos/AmpForge-0.7.1-macos.pkg
 
 productsign --sign "Developer ID Installer: Your Name (TEAMID)" \
-  build-macos/AmpForge-0.7.0-macos.pkg \
-  build-macos/AmpForge-0.7.0-macos-signed.pkg
+  build-macos/AmpForge-0.7.1-macos.pkg \
+  build-macos/AmpForge-0.7.1-macos-signed.pkg
 
-xcrun notarytool submit build-macos/AmpForge-0.7.0-macos-signed.pkg \
+xcrun notarytool submit build-macos/AmpForge-0.7.1-macos-signed.pkg \
   --keychain-profile ampforge-notary --wait
 
-xcrun stapler staple build-macos/AmpForge-0.7.0-macos-signed.pkg
-spctl --assess --type install --verbose=4 build-macos/AmpForge-0.7.0-macos-signed.pkg
+xcrun stapler staple build-macos/AmpForge-0.7.1-macos-signed.pkg
+spctl --assess --type install --verbose=4 build-macos/AmpForge-0.7.1-macos-signed.pkg
 ```
 
 A system-wide `/Library/Audio/Plug-Ins` install needs admin rights, which

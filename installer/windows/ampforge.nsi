@@ -28,7 +28,7 @@
 ; fallback below - same VERSION-env-var-with-a-fallback pattern
 ; installer/linux/package.sh uses.
 !ifndef PRODUCT_VERSION
-!define PRODUCT_VERSION "0.7.0"
+!define PRODUCT_VERSION "0.7.1"
 !endif
 !define PRODUCT_WEB_SITE "https://github.com/Loursy/AmpForge"
 !define BUILD_DIR "..\..\build-windows\bin"
