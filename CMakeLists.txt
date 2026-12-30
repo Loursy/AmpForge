@@ -79,6 +79,20 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(DPF)
 
+# AmpForge has one output channel, and DPF's native audio backend (macOS,
+# Windows, and Linux without JACK) opens the device with just that one, so the
+# standalone app only played on the left. This copies the signal to both sides.
+set(_ampforge_dpf_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/dpf-mono-output.patch")
+execute_process(COMMAND git apply --reverse --check "${_ampforge_dpf_patch}"
+  WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched OUTPUT_QUIET ERROR_QUIET)
+if(NOT _ampforge_dpf_patched EQUAL 0)
+  execute_process(COMMAND git apply "${_ampforge_dpf_patch}"
+    WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched)
+  if(NOT _ampforge_dpf_patched EQUAL 0)
+    message(FATAL_ERROR "Could not apply ${_ampforge_dpf_patch}")
+  endif()
+endif()
+
 # --- Fetch NeuralAmpModelerCore the same way, for the chain plugin's NAM block ---
 # NeuralAmpModelerCore itself uses two git submodules (Dependencies/eigen and
 # Dependencies/AudioDSPTools), but only Eigen is actually used by the core DSP
