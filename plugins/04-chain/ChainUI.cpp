@@ -21,6 +21,7 @@
  */
 
 #include "DistrhoUI.hpp"
+#include "DistrhoStandaloneUtils.hpp"
 #include "ChainParameters.hpp"
 #include "ChainPresets.hpp"
 #include "StandaloneAudio.hpp"
@@ -738,6 +739,23 @@ protected:
         dt = std::max(0.0f, std::min(dt, 0.05f)); // clamp so a stall doesn't cause a jump
 
         bool anyChanged = false;
+
+        // Without a JACK server (always on macOS and Windows, and on Linux
+        // when neither jackd nor pipewire-jack is running) DPF's standalone
+        // falls back to a native RtAudio stream that it opens output-only:
+        // capture stays off until the app explicitly asks for it. AmpForge
+        // is useless without its input, so ask once, on the first idle tick
+        // (the stream is fully up by then). With a real JACK server this is
+        // a no-op - isAudioInputEnabled() is already true there.
+        if (standaloneApp && !audioInputRequested)
+        {
+            audioInputRequested = true;
+            if (DISTRHO_NAMESPACE::supportsAudioInput() && !DISTRHO_NAMESPACE::isAudioInputEnabled())
+            {
+                if (!DISTRHO_NAMESPACE::requestAudioInput())
+                    d_stderr2("AmpForge: could not open the audio input device");
+            }
+        }
 
         // Blink the preset-name caret independently of mouse/key traffic -
         // uiIdle() is the only thing guaranteed to run while the dialog sits
@@ -8579,6 +8597,7 @@ private:
     // behave exactly as before. The Checker owns its worker threads; the UI
     // only ever reads copies of its state in uiIdle() and the modal.
     bool standaloneApp = false;
+    bool audioInputRequested = false;
     AmpForgeUpdate::Checker updateChecker;
     AmpForgeUpdate::UpdateInfo updateInfo;
     AmpForgeUpdate::InstallResult updateInstall;
