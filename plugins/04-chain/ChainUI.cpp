@@ -21,6 +21,7 @@
  */
 
 #include "DistrhoUI.hpp"
+#include "DistrhoStandaloneUtils.hpp"
 #include "ChainParameters.hpp"
 #include "ChainPresets.hpp"
 #include "StandaloneAudio.hpp"
@@ -213,6 +214,10 @@ static constexpr float kDragThreshold    = 6.0f;
 static constexpr float kAudioSettingsButtonW = 82.0f;
 static constexpr float kAudioSettingsButtonH = 26.0f;
 static constexpr float kAudioSettingsRefreshSec = 1.5f;
+// Native standalone audio input request: total attempts and the pause
+// between them when the device or the OS permission isn't ready yet.
+static constexpr int kAudioInputAttempts = 4;
+static constexpr float kAudioInputRetryDelaySec = 2.0f;
 static constexpr float kAudioSettingsBoxW = 500.0f;
 static constexpr float kAudioSettingsBoxH = 340.0f;
 static constexpr float kAudioSettingsRowH = 44.0f;
@@ -738,6 +743,45 @@ protected:
         dt = std::max(0.0f, std::min(dt, 0.05f)); // clamp so a stall doesn't cause a jump
 
         bool anyChanged = false;
+
+        // Without a JACK server (always on macOS and Windows, and on Linux
+        // when neither jackd nor pipewire-jack is running) DPF's standalone
+        // falls back to a native RtAudio stream that it opens output-only:
+        // capture stays off until the app explicitly asks for it. AmpForge
+        // is useless without its input, so ask on the first idle tick (the
+        // output stream is fully up by then). With a real JACK server this
+        // is a no-op - supportsAudioInput() is false there because JACK's
+        // own input ports are used instead of the native capture path.
+        //
+        // A failed request is retried a few times, a couple of seconds
+        // apart: on macOS the first attempt can fail while the microphone
+        // permission prompt is still waiting, and a USB interface may still
+        // be initialising. The retries are bounded so a machine with no
+        // input device at all doesn't keep reopening the output stream.
+        if (standaloneApp)
+        {
+            if (!audioInputRequested)
+            {
+                audioInputRequested = true;
+                audioInputAttemptsLeft = kAudioInputAttempts;
+            }
+            if (audioInputAttemptsLeft > 0 && now >= nextAudioInputAttempt &&
+                DISTRHO_NAMESPACE::supportsAudioInput() &&
+                !DISTRHO_NAMESPACE::isAudioInputEnabled())
+            {
+                if (DISTRHO_NAMESPACE::requestAudioInput())
+                {
+                    audioInputAttemptsLeft = 0;
+                }
+                else
+                {
+                    --audioInputAttemptsLeft;
+                    nextAudioInputAttempt = now + std::chrono::milliseconds(
+                        static_cast<int>(kAudioInputRetryDelaySec * 1000.0f));
+                    d_stderr2("AmpForge: could not open the audio input device");
+                }
+            }
+        }
 
         // Blink the preset-name caret independently of mouse/key traffic -
         // uiIdle() is the only thing guaranteed to run while the dialog sits
@@ -8579,6 +8623,13 @@ private:
     // behave exactly as before. The Checker owns its worker threads; the UI
     // only ever reads copies of its state in uiIdle() and the modal.
     bool standaloneApp = false;
+    // Standalone native audio starts output-only and opens the input only
+    // when asked (see uiIdle()). `audioInputRequested` makes the first ask
+    // happen once; `audioInputAttemptsLeft` covers a few delayed retries
+    // when the device or its permission isn't ready yet.
+    bool audioInputRequested = false;
+    int audioInputAttemptsLeft = 0;
+    std::chrono::steady_clock::time_point nextAudioInputAttempt{};
     AmpForgeUpdate::Checker updateChecker;
     AmpForgeUpdate::UpdateInfo updateInfo;
     AmpForgeUpdate::InstallResult updateInstall;
