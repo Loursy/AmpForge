@@ -1,0 +1,4 @@
+# Patch files are fed to git apply at CMake configure time, which matches
+# context lines literally. Keep them LF even on Windows checkouts where Git's
+# core.autocrlf=true would otherwise convert them to CRLF and break applying.
+cmake/patches/*.patch text eol=lf

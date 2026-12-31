@@ -79,6 +79,30 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(DPF)
 
+# --- Mirror a mono plugin's output to both device channels ---
+# DPF's native audio backend (used on macOS and Windows, and on Linux when no
+# JACK server is running) opens a mono plugin's output device with just its
+# one channel, so the standalone app is only heard on the left. DPF has no
+# option for this, so apply a small patch to the fetched, pinned DPF checkout
+# that opens the device in stereo when it has at least two output channels and
+# copies the processed mono signal to the right channel. Plugins and real JACK
+# are unaffected - this only changes the RtAudio fallback.
+#
+# --ignore-whitespace keeps the patch applying when a Windows checkout has
+# turned the .patch file's LF line endings into CRLF (Git's default
+# core.autocrlf=true); .gitattributes keeps fresh checkouts LF too. The
+# reverse check makes re-configuring an already patched tree a no-op.
+set(_ampforge_dpf_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/dpf-mono-output.patch")
+execute_process(COMMAND git apply --ignore-whitespace --reverse --check "${_ampforge_dpf_patch}"
+  WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched OUTPUT_QUIET ERROR_QUIET)
+if(NOT _ampforge_dpf_patched EQUAL 0)
+  execute_process(COMMAND git apply --ignore-whitespace "${_ampforge_dpf_patch}"
+    WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched)
+  if(NOT _ampforge_dpf_patched EQUAL 0)
+    message(FATAL_ERROR "Could not apply ${_ampforge_dpf_patch}")
+  endif()
+endif()
+
 # --- Fetch NeuralAmpModelerCore the same way, for the chain plugin's NAM block ---
 # NeuralAmpModelerCore itself uses two git submodules (Dependencies/eigen and
 # Dependencies/AudioDSPTools), but only Eigen is actually used by the core DSP

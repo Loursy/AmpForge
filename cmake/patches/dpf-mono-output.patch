@@ -1,0 +1,58 @@
+diff --git a/distrho/src/jackbridge/RtAudioBridge.hpp b/distrho/src/jackbridge/RtAudioBridge.hpp
+index 926b3791..89c300d5 100644
+--- a/distrho/src/jackbridge/RtAudioBridge.hpp
++++ b/distrho/src/jackbridge/RtAudioBridge.hpp
+@@ -60,6 +60,9 @@ struct RtAudioBridge : NativeBridge {
+     // pointer to RtAudio instance
+     ScopedPointer<RtAudio> handle;
+     bool captureEnabled = false;
++    // True while a mono plugin's output is opened as stereo and mirrored to
++    // the right channel (see _open() and RtAudioCallback()).
++    bool duplicateMonoOutput = false;
+    #if defined(RTMIDI_API_TYPE) && DISTRHO_PLUGIN_WANT_MIDI_INPUT
+     std::vector<RtMidiIn> midiIns;
+    #endif
+@@ -317,6 +320,21 @@ struct RtAudioBridge : NativeBridge {
+         RtAudio::StreamParameters outParams;
+         outParams.deviceId = tryingAgain != nullptr ? 1 : rtAudio->getDefaultOutputDevice();
+         outParams.nChannels = DISTRHO_PLUGIN_NUM_OUTPUTS_2;
++        duplicateMonoOutput = false;
++       #if DISTRHO_PLUGIN_NUM_OUTPUTS == 1
++        // A mono plugin would otherwise only be heard on the left. If the
++        // output device has at least two channels, open it in stereo and
++        // copy the processed mono channel to the right in RtAudioCallback().
++        // getDeviceInfo() throws instead of returning a bad DeviceInfo, so
++        // keep it in try/catch like the rest of this file.
++        try {
++            duplicateMonoOutput = rtAudio->getDeviceInfo(outParams.deviceId).outputChannels >= 2;
++        } catch (const RtAudioError& err) {
++            d_safe_exception(err.getMessage().c_str(), __FILE__, __LINE__);
++        }
++        if (duplicateMonoOutput)
++            outParams.nChannels = 2;
++       #endif
+         RtAudio::StreamParameters* const outParamsPtr = &outParams;
+        #else
+         RtAudio::StreamParameters* const outParamsPtr = nullptr;
+@@ -369,7 +387,7 @@ struct RtAudioBridge : NativeBridge {
+         if (self->jackProcessCallback == nullptr)
+         {
+             if (outputBuffer != nullptr)
+-                std::memset((float*)outputBuffer, 0, sizeof(float)*numFrames*DISTRHO_PLUGIN_NUM_OUTPUTS_2);
++                std::memset((float*)outputBuffer, 0, sizeof(float)*numFrames*(self->duplicateMonoOutput ? 2 : DISTRHO_PLUGIN_NUM_OUTPUTS_2));
+             return 0;
+         }
+ 
+@@ -392,6 +410,12 @@ struct RtAudioBridge : NativeBridge {
+         const ScopedDenormalDisable sdd;
+         self->jackProcessCallback(numFrames, self->jackProcessArg);
+ 
++        // outputBuffer is non-interleaved (RTAUDIO_NONINTERLEAVED), so the
++        // second channel starts numFrames floats after the first. The plugin
++        // wrote only channel 0; mirror it to the right channel.
++        if (self->duplicateMonoOutput && outputBuffer != nullptr)
++            std::memcpy(static_cast<float*>(outputBuffer) + numFrames, outputBuffer, sizeof(float)*numFrames);
++
+        #if DISTRHO_PLUGIN_WANT_MIDI_OUTPUT
+         if (self->midiOutBuffer.isDataAvailableForReading())
+         {
