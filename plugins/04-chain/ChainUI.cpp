@@ -678,13 +678,18 @@ using CustomPreset = AmpForgePresetFile::Entry<kParamCount>;
 
 class ChainUI : public UI
 {
+    // The layout's design size, in the logical units every coordinate in
+    // this file uses - see viewScale().
+    static constexpr uint kDesignWidth = 1100;
+    static constexpr uint kDesignHeight = 720;
+
 public:
     ChainUI()
         // Widened from the original 1000 - the Amp card now has 7 knobs
         // (Type/Drive/Bass/Mid/Treble/Presence/Volume), and at 1000 its
         // last knob's value chip would spill past rackModuleWidth()'s
         // right edge, past what onMouse()'s hit-test rect even covers.
-        : UI(1100, 720)
+        : UI(kDesignWidth, kDesignHeight)
     {
         loadSharedResources();
         std::fill(std::begin(paramValues), std::end(paramValues), 0.0f);
@@ -711,6 +716,24 @@ public:
     }
 
 protected:
+    // DPF sizes the window, and reports mouse positions, in physical pixels:
+    // on a Retina/HiDPI display the 1100x720 we ask for becomes 2200x1440.
+    // Drawing in raw pixels there left the whole UI at half size in a corner
+    // of its own window. Everything is laid out in logical units instead and
+    // scaled to fit the window. Deriving the factor from the window's actual
+    // size, not getScaleFactor(), also keeps it right when the window moves
+    // to a display with another density (DPF never updates that value), and
+    // makes enlarging the window enlarge the UI.
+    float viewScale() const
+    {
+        const float fit = std::min(static_cast<float>(getWidth()) / static_cast<float>(kDesignWidth),
+                                   static_cast<float>(getHeight()) / static_cast<float>(kDesignHeight));
+        return std::max(0.5f, fit);
+    }
+
+    float viewWidth() const { return static_cast<float>(getWidth()) / viewScale(); }
+    float viewHeight() const { return static_cast<float>(getHeight()) / viewScale(); }
+
     void parameterChanged(uint32_t index, float value) override
     {
         if (index < kParamCount)
@@ -1032,8 +1055,11 @@ protected:
 
     void onNanoDisplay() override
     {
-        const float width  = static_cast<float>(getWidth());
-        const float height = static_cast<float>(getHeight());
+        const float width  = viewWidth();
+        const float height = viewHeight();
+
+        save();
+        scale(viewScale(), viewScale());
 
         beginPath();
         rect(0.0f, 0.0f, width, height);
@@ -1054,6 +1080,7 @@ protected:
         drawUpdateModal(width, height);
         drawTone3000Modal(width, height);
         drawTunerOverlay(width, height);
+        restore();
     }
 
     bool onCharacterInput(const CharacterInputEvent& ev) override
@@ -1347,8 +1374,8 @@ protected:
 
     bool onMouse(const MouseEvent& ev) override
     {
-        const float mx = static_cast<float>(ev.pos.getX());
-        const float my = static_cast<float>(ev.pos.getY());
+        const float mx = static_cast<float>(ev.pos.getX()) / viewScale();
+        const float my = static_cast<float>(ev.pos.getY()) / viewScale();
 
         // A fresh click anywhere closes an in-progress manual value edit
         // (discarding it) - if the click actually landed on a value chip,
@@ -1400,7 +1427,7 @@ protected:
         if (standaloneApp && ev.press && ev.button == 1)
         {
             float updateX = 0.0f, updateY = 0.0f;
-            getUpdateButtonRect(static_cast<float>(getWidth()), updateX, updateY);
+            getUpdateButtonRect(viewWidth(), updateX, updateY);
             if (mx >= updateX && mx <= updateX + kUpdateButtonW &&
                 my >= updateY && my <= updateY + kUpdateButtonH)
             {
@@ -1413,7 +1440,7 @@ protected:
         if (standaloneAudioAvailable && ev.press && ev.button == 1)
         {
             float settingsX = 0.0f, settingsY = 0.0f;
-            getAudioSettingsButtonRect(static_cast<float>(getWidth()), settingsX, settingsY,
+            getAudioSettingsButtonRect(viewWidth(), settingsX, settingsY,
                                        standaloneApp);
             if (mx >= settingsX && mx <= settingsX + kAudioSettingsButtonW &&
                 my >= settingsY && my <= settingsY + kAudioSettingsButtonH)
@@ -1505,7 +1532,7 @@ protected:
 
         // --- Input panel: fixed in the sidebar column, not scrolled - just the Gain knob ---
         {
-            const float sidebarX = getWidth() - kSidebarWidth - 20.0f;
+            const float sidebarX = viewWidth() - kSidebarWidth - 20.0f;
             if (my >= kRackTop && my < kRackTop + kInputPanelH && mx >= sidebarX && mx <= sidebarX + kSidebarWidth)
             {
                 const float knobCenterY = kRackTop + kModuleHeaderH + kKnobCenterYOffset;
@@ -1561,7 +1588,7 @@ protected:
             const int pedalIndex = order[slot];
             const PedalDef& def = kPedalDefs[pedalIndex];
             const float moduleH = kPedalCardH;
-            const float moduleW = rackModuleWidth(getWidth());
+            const float moduleW = rackModuleWidth(viewWidth());
             // Hit-test where the card is actually drawn, including any
             // in-flight reflow glide (moduleAnimOffset) - otherwise a knob
             // clicked mid-slide would land on whichever card now occupies
@@ -1707,8 +1734,8 @@ protected:
 
     bool onMotion(const MotionEvent& ev) override
     {
-        const float mx = static_cast<float>(ev.pos.getX());
-        const float my = static_cast<float>(ev.pos.getY());
+        const float mx = static_cast<float>(ev.pos.getX()) / viewScale();
+        const float my = static_cast<float>(ev.pos.getY()) / viewScale();
         lastMouseX = mx;
         lastMouseY = my;
 
@@ -1757,7 +1784,7 @@ protected:
         if (eqDraggingBand >= 0)
         {
             const EqBandDef& band = kEqBands[eqDraggingBand];
-            const float gw = rackModuleWidth(getWidth()) - 32.0f;
+            const float gw = rackModuleWidth(viewWidth()) - 32.0f;
             const float gh = kKnobAreaH - 12.0f;
             const float logRange = std::log10(kEqGraphMaxHz) - std::log10(kEqGraphMinHz);
 
@@ -1841,10 +1868,10 @@ protected:
             return true;
         }
 
-        if (static_cast<float>(ev.pos.getX()) < kPaletteWidth)
+        if (static_cast<float>(ev.pos.getX()) / viewScale() < kPaletteWidth)
         {
             const float contentHeight = paletteContentHeight();
-            const float visibleHeight = static_cast<float>(getHeight()) - kRackTop - kPaletteFooterH;
+            const float visibleHeight = viewHeight() - kRackTop - kPaletteFooterH;
             const float maxScroll = std::max(0.0f, contentHeight - visibleHeight);
 
             paletteScrollOffset += static_cast<float>(ev.delta.getY()) * 24.0f;
@@ -1854,7 +1881,7 @@ protected:
         }
 
         const float contentHeight = totalContentHeight();
-        const float visibleHeight = static_cast<float>(getHeight()) - kPedalRackTop;
+        const float visibleHeight = viewHeight() - kPedalRackTop;
         const float maxScroll = std::max(0.0f, contentHeight - visibleHeight);
 
         scrollOffset += static_cast<float>(ev.delta.getY()) * 24.0f;
@@ -3000,8 +3027,8 @@ private:
 
     void handleAudioSettingsClick(float mx, float my)
     {
-        const float boxX = (static_cast<float>(getWidth()) - kAudioSettingsBoxW) * 0.5f;
-        const float boxY = (static_cast<float>(getHeight()) - kAudioSettingsBoxH) * 0.5f;
+        const float boxX = (viewWidth() - kAudioSettingsBoxW) * 0.5f;
+        const float boxY = (viewHeight() - kAudioSettingsBoxH) * 0.5f;
 
         if (mx < boxX || mx > boxX + kAudioSettingsBoxW || my < boxY || my > boxY + kAudioSettingsBoxH)
         {
@@ -3047,8 +3074,8 @@ private:
 
     void handleUpdateClick(float mx, float my)
     {
-        const float boxX = (static_cast<float>(getWidth()) - kUpdateBoxW) * 0.5f;
-        const float boxY = (static_cast<float>(getHeight()) - kUpdateBoxH) * 0.5f;
+        const float boxX = (viewWidth() - kUpdateBoxW) * 0.5f;
+        const float boxY = (viewHeight() - kUpdateBoxH) * 0.5f;
 
         // Clicking the dimmed backdrop closes it, like the audio panel.
         if (mx < boxX || mx > boxX + kUpdateBoxW || my < boxY || my > boxY + kUpdateBoxH)
@@ -3112,8 +3139,8 @@ private:
     void handleModalClick(float mx, float my)
     {
         const float boxW = 360.0f, boxH = 150.0f;
-        const float boxX = (static_cast<float>(getWidth()) - boxW) * 0.5f;
-        const float boxY = (static_cast<float>(getHeight()) - boxH) * 0.5f;
+        const float boxX = (viewWidth() - boxW) * 0.5f;
+        const float boxY = (viewHeight() - boxH) * 0.5f;
 
         const float btnW = 100.0f, btnH = 34.0f;
         const float saveX = boxX + boxW - btnW - 18.0f;
@@ -3734,16 +3761,16 @@ private:
     {
         // Hugs the rack's own right edge (within the gap before the status
         // sidebar), not the window edge - see drawRack()'s comment.
-        const float moduleW = rackModuleWidth(getWidth());
+        const float moduleW = rackModuleWidth(viewWidth());
         return makeScrollbarGeom(kModuleLeft + moduleW + 6.0f, kPedalRackTop + 5.0f,
-                                 static_cast<float>(getHeight()) - kPedalRackTop,
+                                 viewHeight() - kPedalRackTop,
                                  totalContentHeight(), scrollOffset, 30.0f);
     }
 
     ScrollbarGeom paletteScrollbarGeom() const
     {
         return makeScrollbarGeom(kPaletteWidth - 8.0f, kRackTop + 5.0f,
-                                 static_cast<float>(getHeight()) - kRackTop - kPaletteFooterH,
+                                 viewHeight() - kRackTop - kPaletteFooterH,
                                  paletteContentHeight(), paletteScrollOffset, 24.0f);
     }
 
@@ -4226,7 +4253,7 @@ private:
 
     void drawControlBar()
     {
-        const float width = static_cast<float>(getWidth());
+        const float width = viewWidth();
 
         beginPath();
         rect(0.0f, kTopBarHeight, width, kControlBarHeight);
@@ -4950,8 +4977,8 @@ private:
     Tone3000Geom tone3000Geom() const
     {
         Tone3000Geom g;
-        g.boxX = (static_cast<float>(getWidth()) - kTone3000BoxW) * 0.5f;
-        g.boxY = (static_cast<float>(getHeight()) - kTone3000BoxH) * 0.5f;
+        g.boxX = (viewWidth() - kTone3000BoxW) * 0.5f;
+        g.boxY = (viewHeight() - kTone3000BoxH) * 0.5f;
         g.tabY = g.boxY + 16.0f;
         g.libraryTabX = g.boxX + kTone3000BoxW - 22.0f - g.tabW;
         g.browseTabX = g.libraryTabX - 8.0f - g.tabW;
