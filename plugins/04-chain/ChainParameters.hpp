@@ -370,6 +370,11 @@ enum Parameters
     // mirrors what the audio path is genuinely running at, and the EQ
     // curve is drawn from it too instead of from the UI's own guess.
     kParamSampleRate,
+    // Output Level - the peak level leaving the chain, reported back to the
+    // UI the same way Input Level above is. A moving meter with nothing
+    // audible means the sound is going to another device, not that a block
+    // is muting it.
+    kParamOutputLevel,
 
     kParamCount
 };

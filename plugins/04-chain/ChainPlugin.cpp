@@ -875,6 +875,11 @@ protected:
             parameter.name = "Sample Rate"; parameter.symbol = "sample_rate"; parameter.unit = "Hz";
             parameter.ranges.def = 0.0f; parameter.ranges.min = 0.0f; parameter.ranges.max = 384000.0f;
             break;
+        case kParamOutputLevel:
+            parameter.hints |= kParameterIsOutput;
+            parameter.name = "Output Level"; parameter.symbol = "output_level";
+            parameter.ranges.def = 0.0f; parameter.ranges.min = 0.0f; parameter.ranges.max = 1.0f;
+            break;
 
         case kParamAmpType:
             parameter.hints |= kParameterIsInteger;
@@ -1080,6 +1085,7 @@ protected:
         case kParamTunerFrequency:    return tunerFrequency;
         case kParamBufferSize:        return bufferSize;
         case kParamSampleRate:        return sampleRateValue;
+        case kParamOutputLevel:       return outputLevel;
 
         case kParamAmpType:           return ampType;
 
@@ -1600,6 +1606,10 @@ protected:
                 tunerDetector.pushSample(trimmed);
 
             out[i] = chain.processSample(trimmed);
+
+            // Same peak-with-decay shape as Input Level above.
+            const float outRectified = std::min(std::fabs(out[i]), 1.0f);
+            outputLevel = (outRectified > outputLevel) ? outRectified : outputLevel * inputLevelDecay;
         }
 
         if (tunerOn)
@@ -1697,6 +1707,8 @@ private:
     float inputGain = 0.0f, inputGainLinear = 1.0f;
     float inputLevel = 0.0f;
     float inputLevelDecay = 0.0f;
+    // Output Level meter - shares inputLevelDecay, see kParamOutputLevel.
+    float outputLevel = 0.0f;
 
     // CPU Load meter - see kParamCpuLoad's comment in ChainParameters.hpp.
     // Same fast-attack/slow-decay shape as the Input Level meter above, so

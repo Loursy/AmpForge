@@ -50,7 +50,7 @@ Rules:
    slots from `kBlankPresetValues`, and new files with extra values are
    still readable by older builds (which ignore the extras).
 4. **Keep output-only parameters zeroed.** Input level, CPU load, tuner
-   frequency, buffer size, and sample rate are live readings of the host's
+   frequency, buffer size, sample rate, and output level are live readings of the host's
    audio stream, not settings; they are excluded from save/export and from
    preset application so loading a preset can never freeze or override the
    real values shown in the UI.
