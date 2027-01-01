@@ -41,6 +41,7 @@
 #include "EqBlock.hpp"
 #include "DoublerBlock.hpp"
 #include "HarmonizerBlock.hpp"
+#include "TransposeBlock.hpp"
 #include "ExciterBlock.hpp"
 #include "EffectChain.hpp"
 #include "PitchDetector.hpp"
@@ -147,6 +148,7 @@ public:
 
         harmonizerBlock.setIntervalSemitones(7.0f);
         harmonizerBlock.setMix(0.4f);
+        transposeBlock.setSemitones(transposeSemitones);
 
         exciterBlock.setFrequency(6000.0f);
         exciterBlock.setAmount(0.3f);
@@ -190,6 +192,7 @@ public:
         chain.addBlock(&deEsserBlock, 9);
         chain.addBlock(&doublerBlock, 10);
         chain.addBlock(&harmonizerBlock, 11);
+        chain.addBlock(&transposeBlock, 0);
         chain.addBlock(&exciterBlock, 12);
         chain.addBlock(&chorusBlock, 13);
         chain.addBlock(&phaserBlock, 14);
@@ -223,6 +226,7 @@ public:
         chain.setEnabled(&eqBlock, false);
         chain.setEnabled(&doublerBlock, false);
         chain.setEnabled(&harmonizerBlock, false);
+        chain.setEnabled(&transposeBlock, false);
         chain.setEnabled(&exciterBlock, false);
 
         // Defensive initialization: some hosts (notably the JACK/PipeWire
@@ -251,6 +255,7 @@ public:
         eqBlock.setSampleRate(initialSampleRate);
         doublerBlock.setSampleRate(initialSampleRate);
         harmonizerBlock.setSampleRate(initialSampleRate);
+        transposeBlock.setSampleRate(initialSampleRate);
         exciterBlock.setSampleRate(initialSampleRate);
         tunerDetector.setSampleRate(initialSampleRate);
     }
@@ -614,6 +619,28 @@ protected:
         case kParamHarmonizerBypass:
             parameter.hints |= kParameterIsBoolean;
             parameter.name = "Harmonizer Bypass"; parameter.symbol = "harmonizer_bypass";
+            parameter.ranges.def = 0.0f; parameter.ranges.min = 0.0f; parameter.ranges.max = 1.0f;
+            break;
+
+        // --- Transpose (whole-guitar pitch shift - see core/TransposeBlock.hpp) ---
+        case kParamTransposeOn:
+            parameter.hints |= kParameterIsBoolean;
+            parameter.name = "Transpose On"; parameter.symbol = "transpose_on";
+            parameter.ranges.def = 0.0f; parameter.ranges.min = 0.0f; parameter.ranges.max = 1.0f;
+            break;
+        case kParamTransposePosition:
+            parameter.hints |= kParameterIsInteger;
+            parameter.name = "Transpose Position"; parameter.symbol = "transpose_position";
+            parameter.ranges.def = 0.0f; parameter.ranges.min = 0.0f; parameter.ranges.max = 18.0f;
+            break;
+        case kParamTransposeSemitones:
+            parameter.hints |= kParameterIsInteger;
+            parameter.name = "Transpose Semitones"; parameter.symbol = "transpose_semitones"; parameter.unit = "st";
+            parameter.ranges.def = -1.0f; parameter.ranges.min = -12.0f; parameter.ranges.max = 12.0f;
+            break;
+        case kParamTransposeBypass:
+            parameter.hints |= kParameterIsBoolean;
+            parameter.name = "Transpose Bypass"; parameter.symbol = "transpose_bypass";
             parameter.ranges.def = 0.0f; parameter.ranges.min = 0.0f; parameter.ranges.max = 1.0f;
             break;
 
@@ -1018,6 +1045,10 @@ protected:
         case kParamHarmonizerInterval: return harmonizerInterval;
         case kParamHarmonizerMix:      return harmonizerMix;
         case kParamHarmonizerBypass:   return harmonizerBypass ? 1.0f : 0.0f;
+        case kParamTransposeOn:        return transposeOn ? 1.0f : 0.0f;
+        case kParamTransposePosition:  return transposePosition;
+        case kParamTransposeSemitones: return transposeSemitones;
+        case kParamTransposeBypass:    return transposeBypass ? 1.0f : 0.0f;
 
         case kParamExciterOn:       return exciterOn ? 1.0f : 0.0f;
         case kParamExciterPosition: return exciterPosition;
@@ -1251,6 +1282,14 @@ protected:
             harmonizerMix = value; harmonizerBlock.setMix(value); break;
         case kParamHarmonizerBypass:
             harmonizerBypass = value > 0.5f; chain.setEnabled(&harmonizerBlock, harmonizerOn && !harmonizerBypass); break;
+        case kParamTransposeOn:
+            transposeOn = value > 0.5f; chain.setEnabled(&transposeBlock, transposeOn && !transposeBypass); break;
+        case kParamTransposePosition:
+            transposePosition = value; chain.setPosition(&transposeBlock, static_cast<int>(std::round(value))); break;
+        case kParamTransposeSemitones:
+            transposeSemitones = value; transposeBlock.setSemitones(value); break;
+        case kParamTransposeBypass:
+            transposeBypass = value > 0.5f; chain.setEnabled(&transposeBlock, transposeOn && !transposeBypass); break;
 
         case kParamExciterOn:
             exciterOn = value > 0.5f; chain.setEnabled(&exciterBlock, exciterOn && !exciterBypass); break;
@@ -1418,6 +1457,7 @@ protected:
         eqBlock.setSampleRate(newSampleRate);
         doublerBlock.setSampleRate(newSampleRate);
         harmonizerBlock.setSampleRate(newSampleRate);
+        transposeBlock.setSampleRate(newSampleRate);
         exciterBlock.setSampleRate(newSampleRate);
         tunerDetector.setSampleRate(newSampleRate);
 
@@ -1688,6 +1728,7 @@ private:
     ampforge::EqBlock eqBlock;
     ampforge::DoublerBlock doublerBlock;
     ampforge::HarmonizerBlock harmonizerBlock;
+    ampforge::TransposeBlock transposeBlock;
     ampforge::ExciterBlock exciterBlock;
     ampforge::EffectChain chain;
 
@@ -1771,6 +1812,9 @@ private:
     bool harmonizerOn = false;
     float harmonizerPosition = 17.0f, harmonizerInterval = 7.0f, harmonizerMix = 0.4f;
     bool harmonizerBypass = false;
+
+    bool transposeOn = false, transposeBypass = false;
+    float transposePosition = 0.0f, transposeSemitones = -1.0f;
 
     bool exciterOn = false;
     float exciterPosition = 18.0f, exciterFrequency = 6000.0f, exciterAmount = 0.3f;

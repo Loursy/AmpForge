@@ -560,6 +560,11 @@ What each pedal does and what its knobs actually change, in plain terms
   signal — a simple "instant harmony" that doesn't need to track the
   song's key. **Interval**: shift in semitones (-12 to +12). **Mix**:
   dry/wet blend.
+- **Transpose** — moves the whole guitar, chords included: click **Eb** to
+  play in Eb on a guitar tuned to E. Click the big readout to type any
+  value from -12 to +12 semitones. Keep it first in
+  the chain. It adds up to about 24 ms of delay, and small shifts sound
+  best.
 - **Exciter** — brightens the top end by generating new harmonics in
   the high band rather than just boosting an EQ shelf, for vocal "air"
   and presence. **Freq**: where the harmonic band starts (1.5–14kHz).

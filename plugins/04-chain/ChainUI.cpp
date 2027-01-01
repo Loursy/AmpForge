@@ -370,6 +370,7 @@ enum class StompIcon
     Doubler,
     Harmonizer,
     Exciter,
+    Transpose,
 };
 
 struct PedalDef
@@ -412,6 +413,9 @@ struct PedalDef
     // so it doesn't fit the shared KnobDef shape above at all. Currently
     // just the EQ pedal. Trailing field, same reasoning as isVocal above.
     bool hasEqCurve = false;
+    // When true, the card shows a row of tunings to click (see
+    // drawTuningStrip()) instead of its one knob. Currently just Transpose.
+    bool hasTuningStrip = false;
 };
 
 // clang-format off
@@ -532,6 +536,11 @@ static const PedalDef kPedalDefs[] =
         { "Freq",   kParamExciterFrequency, 1500.0f, 14000.0f, "Hz", 0, false },
         { "Amount", kParamExciterAmount,       0.0f,     1.0f, "",   0, true },
     }, false, nullptr, StompShape::Mini, StompIcon::Exciter, "Load File...", true },
+    // Goes first (-1, before the gate): a clean signal is the easiest to
+    // shift, and everything after it then reacts to the new pitch.
+    { "Transpose",   kParamTransposeOn, kParamTransposeBypass, kParamTransposePosition, -1, Color(130, 215, 235), {
+        { "Semitones", kParamTransposeSemitones, -12.0f, 12.0f, "st", 0, false },
+    }, false, nullptr, StompShape::Standard, StompIcon::Transpose, "Load File...", false, false, true },
 };
 // clang-format on
 static constexpr int kPedalDefCount = sizeof(kPedalDefs) / sizeof(kPedalDefs[0]);
@@ -667,6 +676,8 @@ static const float kBlankPresetValues[kParamCount] =
     /* Doubler on,pos,delay,depth,mix,bypass */ 0.0f, 10.0f, 20.0f, 4.0f, 0.4f, 0.0f,
     /* Harmonizer on,pos,interval,mix,bypass */ 0.0f, 11.0f, 7.0f, 0.4f, 0.0f,
     /* Exciter on,pos,freq,amount,bypass */ 0.0f, 12.0f, 6000.0f, 0.3f, 0.0f,
+    /* Live readings, not settings */ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+    /* Transpose on,pos,semitones,bypass */ 0.0f, 0.0f, -1.0f, 0.0f,
 };
 // clang-format on
 
@@ -1637,6 +1648,9 @@ protected:
                     togglePedalPresence(pedalIndex);
                     return true;
                 }
+
+                if (def.hasTuningStrip)
+                    return handleTuningStripClick(pedalIndex, cardY, moduleW, mx, my);
 
                 if (def.hasEqCurve)
                 {
@@ -7709,6 +7723,23 @@ private:
             }
             break;
         }
+        case StompIcon::Transpose:
+        {
+            // An up arrow and a down arrow.
+            for (const float side : { -1.0f, 1.0f })
+            {
+                const float x = cx + side * 4.0f, tip = cy + side * 7.0f;
+                beginPath();
+                moveTo(x, cy - side * 7.0f);
+                lineTo(x, tip);
+                moveTo(x - 3.0f, tip - side * 3.5f);
+                lineTo(x, tip);
+                lineTo(x + 3.0f, tip - side * 3.5f);
+                stroke();
+                closePath();
+            }
+            break;
+        }
         case StompIcon::Exciter:
         {
             // A sparkle/star-burst - radiating lines from a center point,
@@ -7983,6 +8014,142 @@ private:
     {
         const float t = (gainDB + kEqGainRangeDB) / (2.0f * kEqGainRangeDB);
         return y + h * (1.0f - std::clamp(t, 0.0f, 1.0f));
+    }
+
+    // ---- Transpose card: the tuning in big letters, and a row to pick it ----
+    //
+    // Named as a guitar in E standard would sound, the way players talk about
+    // it ("play it in Eb"). The row covers the useful range; any other value
+    // can be typed by clicking the big readout.
+
+    static constexpr int kTuningStripFirst = -7;
+    static constexpr int kTuningStripCount = 13;
+    static constexpr float kTuningReadoutW = 132.0f;
+    static constexpr float kTuningStripH = 46.0f;
+
+    static const char* tuningName(int semitones)
+    {
+        static const char* const kNames[12] = { "E", "F", "F#", "G", "Ab", "A", "Bb", "B", "C", "C#", "D", "Eb" };
+        return kNames[((semitones % 12) + 12) % 12];
+    }
+
+    static void tuningReadoutRect(float cardY, float& x, float& y, float& w, float& h)
+    {
+        x = kModuleLeft + 18.0f;
+        y = cardY + kModuleHeaderH + 16.0f;
+        w = kTuningReadoutW;
+        h = kKnobAreaH - 32.0f;
+    }
+
+    static void tuningCellRect(int cell, float cardY, float moduleW, float& x, float& y, float& w, float& h)
+    {
+        constexpr float gap = 4.0f;
+        const float left = kModuleLeft + 18.0f + kTuningReadoutW + 22.0f;
+        const float pitch = (kModuleLeft + moduleW - 18.0f + gap - left) / static_cast<float>(kTuningStripCount);
+        x = left + pitch * static_cast<float>(cell);
+        y = cardY + kModuleHeaderH + kKnobAreaH - 16.0f - kTuningStripH;
+        w = pitch - gap;
+        h = kTuningStripH;
+    }
+
+    bool handleTuningStripClick(int pedalIndex, float cardY, float moduleW, float mx, float my)
+    {
+        float x, y, w, h;
+        tuningReadoutRect(cardY, x, y, w, h);
+        if (mx >= x && mx <= x + w && my >= y && my <= y + h)
+        {
+            startKnobEdit(pedalIndex, 0);
+            return true;
+        }
+        for (int cell = 0; cell < kTuningStripCount; ++cell)
+        {
+            tuningCellRect(cell, cardY, moduleW, x, y, w, h);
+            if (mx < x || mx > x + w || my < y || my > y + h)
+                continue;
+            const int param = kPedalDefs[pedalIndex].knobs[0].paramIndex;
+            const float semitones = static_cast<float>(kTuningStripFirst + cell);
+            editParameter(param, true);
+            setParameterValue(param, semitones);
+            paramValues[param] = semitones;
+            displayValues[param] = semitones;
+            editParameter(param, false);
+            repaint();
+            return true;
+        }
+        return false;
+    }
+
+    void drawTuningStrip(int pedalIndex, float cardY, float moduleW, const Color& accent, float alpha)
+    {
+        const int semitones = static_cast<int>(std::round(paramValues[kPedalDefs[pedalIndex].knobs[0].paramIndex]));
+        const bool isEditing = editingKnobPedal == pedalIndex && editingKnobIndex == 0;
+        float x, y, w, h;
+
+        save();
+        globalAlpha(alpha);
+
+        tuningReadoutRect(cardY, x, y, w, h);
+        beginPath();
+        roundedRect(x, y, w, h, 8.0f);
+        fillColor(kColorTooltipBg);
+        fill();
+        strokeWidth(1.0f);
+        strokeColor(isEditing ? accent.withAlpha(0.9f) : Color(70, 70, 82, 0.5f));
+        stroke();
+        closePath();
+        textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+        fontSize(32.0f);
+        fillColor(accent);
+        text(x + w * 0.5f, y + h * 0.40f, isEditing ? (knobEditBuffer + "|").c_str() : tuningName(semitones), nullptr);
+        char detail[32];
+        if (isEditing)
+            std::snprintf(detail, sizeof(detail), "-12 to 12 semitones");
+        else if (semitones == 0)
+            std::snprintf(detail, sizeof(detail), "no change");
+        else
+            std::snprintf(detail, sizeof(detail), "%+d semitone%s", semitones, std::abs(semitones) == 1 ? "" : "s");
+        fontSize(10.5f);
+        fillColor(kColorTextMuted);
+        text(x + w * 0.5f, y + h - 13.0f, detail, nullptr);
+
+        for (int cell = 0; cell < kTuningStripCount; ++cell)
+        {
+            const int value = kTuningStripFirst + cell;
+            const bool isActive = value == semitones;
+            tuningCellRect(cell, cardY, moduleW, x, y, w, h);
+            const bool isHovered = lastMouseX >= x && lastMouseX <= x + w && lastMouseY >= y && lastMouseY <= y + h;
+
+            if (cell == 0)
+            {
+                fontSize(10.5f);
+                fillColor(kColorTextMuted);
+                textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+                text(x, y - 15.0f, "A guitar in E standard sounds in", nullptr);
+            }
+
+            beginPath();
+            roundedRect(x, y, w, h, 6.0f);
+            if (isActive)
+                fillPaint(linearGradient(x, y, x, y + h, accent.withAlpha(0.42f), accent.withAlpha(0.20f)));
+            else
+                fillColor(Color(255, 255, 255, isHovered ? 0.10f : (value == 0 ? 0.07f : 0.035f)));
+            fill();
+            strokeWidth(1.0f);
+            strokeColor(isActive ? accent : Color(255, 255, 255, isHovered ? 0.22f : 0.08f));
+            stroke();
+            closePath();
+
+            textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+            fontSize(14.0f);
+            fillColor(isActive ? Color(255, 255, 255) : kColorTextPrimary.withAlpha(0.8f));
+            text(x + w * 0.5f, y + 17.0f, tuningName(value), nullptr);
+            char number[8];
+            std::snprintf(number, sizeof(number), value == 0 ? "0" : "%+d", value);
+            fontSize(9.5f);
+            fillColor(isActive ? accent : kColorTextMuted);
+            text(x + w * 0.5f, y + 34.0f, number, nullptr);
+        }
+        restore();
     }
 
     // The EQ pedal's curve graph - a log-frequency/dB response plot (like
@@ -8320,6 +8487,10 @@ private:
             {
                 drawEqCurve(kModuleLeft + 16.0f, drawY + kModuleHeaderH + 6.0f,
                             moduleW - 32.0f, kKnobAreaH - 12.0f, knobAlpha);
+            }
+            else if (def.hasTuningStrip)
+            {
+                drawTuningStrip(pedalIndex, drawY, moduleW, cardAccent, knobAlpha);
             }
             else
             {
