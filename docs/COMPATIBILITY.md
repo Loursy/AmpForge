@@ -103,6 +103,10 @@ with no format header. A header would be counted as a hidden preset by
 pre-0.6 builds. If its format ever needs to change, add a new file name and
 migrate; do not add metadata to this file.
 
+`preset_files.txt` records which NAM model and cabinet IR each preset was
+saved with (see `PresetFiles.hpp`). It is optional: a preset without an
+entry leaves the loaded files alone, and older builds ignore the file.
+
 ## Host session state
 
 DAW sessions store plugin state as DPF key/value strings. Keys currently

@@ -28,6 +28,7 @@
 #include "Tone3000.hpp"
 #include "UpdateChecker.hpp"
 #include "PresetFile.hpp"
+#include "PresetFiles.hpp"
 #include "AmpBlock.hpp"
 #include "AutotuneBlock.hpp"
 #include "Biquad.hpp"
@@ -2407,7 +2408,10 @@ private:
                 for (uint32_t i = 0; i < kParamCount; ++i)
                     existing.values[i] = paramValues[i];
                 if (saveCustomPresetsToFile())
+                {
                     triggerSaveToast("Saved \"" + existing.name + "\"");
+                    storePresetFiles(existing.name, loadedFiles());
+                }
                 return;
             }
         }
@@ -2439,7 +2443,10 @@ private:
                     existing.values[i] = paramValues[i];
                 sanitizeOutputParams(existing.values);
                 if (saveFactoryOverridesToFile())
+                {
                     triggerSaveToast("Saved changes to \"" + name + "\"");
+                    storePresetFiles(name, loadedFiles());
+                }
                 return;
             }
         }
@@ -2451,7 +2458,101 @@ private:
         sanitizeOutputParams(p.values);
         factoryOverrides.push_back(p);
         if (saveFactoryOverridesToFile())
+        {
             triggerSaveToast("Saved changes to \"" + name + "\"");
+            storePresetFiles(name, loadedFiles());
+        }
+    }
+
+    // ---- The NAM model and cabinet IR each preset was saved with ----
+
+    static std::string getPresetFilesPath()
+    {
+        const std::string dir = getUserHomeDir() + "/.config/ampforge";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return dir + "/preset_files.txt";
+    }
+
+    // Always read from disk: another AmpForge instance may have changed it.
+    static bool readPresetFiles(AmpForgePresetFiles::FilesByPreset& out)
+    {
+        out.clear();
+        std::ifstream f(getPresetFilesPath());
+        return !f.is_open() || AmpForgePresetFiles::parse(f, getUserHomeDir(), out);
+    }
+
+    AmpForgePresetFiles::Files loadedFiles() const
+    {
+        AmpForgePresetFiles::Files files;
+        const auto nam = stateValues.find(kNamModelStateKey);
+        if (nam != stateValues.end())
+            files.nam = nam->second;
+        const auto ir = stateValues.find(kCabinetIRStateKey);
+        if (ir != stateValues.end())
+            files.ir = ir->second;
+        return files;
+    }
+
+    // Links `name` to `files`; empty files remove the link.
+    void storePresetFiles(const std::string& name, const AmpForgePresetFiles::Files& files)
+    {
+        AmpForgePresetFiles::FilesByPreset all;
+        if (!readPresetFiles(all))
+        {
+            triggerSaveToast("preset_files.txt was written by a newer AmpForge - not overwriting it");
+            return;
+        }
+
+        if (files.empty())
+        {
+            if (all.erase(name) == 0)
+                return;
+        }
+        else
+            all[name] = files;
+
+        std::ofstream f(getPresetFilesPath(), std::ios::trunc);
+        AmpForgePresetFiles::write(f, getUserHomeDir(), all);
+        f.flush();
+        if (!f.good())
+            triggerSaveToast("Could not save which NAM/IR this preset uses");
+    }
+
+    // Loads a preset's file into its slot. A missing or invalid file leaves
+    // the slot as it was and says so.
+    void applyStateFile(const char* key, const std::string& path)
+    {
+        const auto current = stateValues.find(key);
+        if (path.empty() || (current != stateValues.end() && current->second == path))
+            return;
+
+        const bool isNam = std::strcmp(key, kNamModelStateKey) == 0;
+        const bool usable = isNam ? !readNamArchitecture(path).empty() : std::ifstream(path).is_open();
+        if (!usable)
+        {
+            triggerSaveToast(std::string(isNam ? "NAM" : "IR") + " file not found or invalid: " +
+                             std::filesystem::path(path).filename().string());
+            return;
+        }
+
+        setState(key, path.c_str());
+        stateChanged(key, path.c_str()); // the standalone doesn't echo setState() back
+    }
+
+    void applyFiles(const AmpForgePresetFiles::Files& files)
+    {
+        applyStateFile(kNamModelStateKey, files.nam);
+        applyStateFile(kCabinetIRStateKey, files.ir);
+    }
+
+    void applyPresetFiles(const std::string& name)
+    {
+        AmpForgePresetFiles::FilesByPreset all;
+        readPresetFiles(all);
+        const auto it = all.find(name);
+        if (it != all.end())
+            applyFiles(it->second);
     }
 
     void deleteActiveCustomPreset()
@@ -2465,7 +2566,10 @@ private:
                 const bool saved = saveCustomPresetsToFile();
                 activePresetName = "Untitled";
                 if (saved)
+                {
                     triggerSaveToast("Deleted \"" + deletedName + "\"");
+                    storePresetFiles(deletedName, {});
+                }
                 return;
             }
         }
@@ -2494,7 +2598,10 @@ private:
                 const bool saved = saveFactoryOverridesToFile();
                 activePresetName = "Untitled";
                 if (saved)
+                {
                     triggerSaveToast("Reverted \"" + name + "\" to its factory default");
+                    storePresetFiles(name, {});
+                }
                 return;
             }
         }
@@ -2540,7 +2647,10 @@ private:
                 presetNameSelectAll = false;
                 nameInputBuffer.clear();
                 if (saved)
+                {
                     triggerSaveToast("Saved \"" + existing.name + "\"");
+                    storePresetFiles(existing.name, loadedFiles());
+                }
                 return;
             }
         }
@@ -2569,7 +2679,10 @@ private:
         presetNameSelectAll = false;
         nameInputBuffer.clear();
         if (saved)
+        {
             triggerSaveToast("Saved \"" + p.name + "\"");
+            storePresetFiles(p.name, loadedFiles());
+        }
     }
 
     void applyValuesArray(const float* values)
@@ -2632,6 +2745,7 @@ private:
         for (uint32_t i = 0; i < kParamCount; ++i)
             fromSnap[i] = paramValues[i];
         fromName = activePresetName;
+        ((abActiveSlot == 'A') ? abFilesA : abFilesB) = loadedFiles();
         if (abActiveSlot == 'A') abHasSnapshotA = true; else abHasSnapshotB = true;
 
         float* toSnap = (target == 'A') ? abSnapshotA : abSnapshotB;
@@ -2640,6 +2754,7 @@ private:
         if (toHasSnapshot)
         {
             applyValuesArray(toSnap);
+            applyFiles((target == 'A') ? abFilesA : abFilesB);
             activePresetName = toName;
         }
         else
@@ -2820,6 +2935,7 @@ private:
                 resetABCompare();
                 applyValuesArray(factoryPresetValues(i));
                 activePresetName = kPresets[i].name;
+                applyPresetFiles(activePresetName);
                 presetDropdownOpen = false;
                 return true;
             }
@@ -2846,6 +2962,7 @@ private:
                     resetABCompare();
                     applyValuesArray(customPresets[ci].values);
                     activePresetName = customPresets[ci].name;
+                    applyPresetFiles(activePresetName);
                     presetDropdownOpen = false;
                     return true;
                 }
@@ -8802,6 +8919,8 @@ private:
     // Kept correct by switchABSlot(), which captures the current
     // activePresetName into the slot being left on every switch.
     std::string abPresetNameA = "Pristine Clean";
+    AmpForgePresetFiles::Files abFilesA; // NAM/IR loaded in each slot
+    AmpForgePresetFiles::Files abFilesB;
     std::string abPresetNameB = "Pristine Clean";
 
     // Local mirror of DPF State key/value pairs (currently just the
