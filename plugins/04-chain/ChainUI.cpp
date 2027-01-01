@@ -1882,6 +1882,13 @@ protected:
             return true;
         }
 
+        if (presetDropdownOpen)
+        {
+            setPresetMenuScroll(presetMenuScroll - static_cast<float>(ev.delta.getY()) * 24.0f);
+            repaint();
+            return true;
+        }
+
         if (static_cast<float>(ev.pos.getX()) / viewScale() < kPaletteWidth)
         {
             paletteScrollOffset += static_cast<float>(ev.delta.getY()) * 24.0f;
@@ -2675,6 +2682,8 @@ private:
         if (mx >= x && mx <= x + presetBtnW)
         {
             presetDropdownOpen = !presetDropdownOpen;
+            if (presetDropdownOpen)
+                scrollPresetMenuToActive();
             return true;
         }
         x += presetBtnW + gap;
@@ -2742,15 +2751,53 @@ private:
         return false;
     }
 
+    // The preset menu scrolls once it has more rows than fit in the window.
+    float presetMenuContentHeight() const
+    {
+        const std::size_t restoreRow = hiddenFactoryPresets.empty() ? 0 : 1;
+        const std::size_t customRows = customPresets.empty() ? 0 : 1 + customPresets.size();
+        return kDropdownRowH * static_cast<float>(1 + visibleFactoryIndices().size() + restoreRow + customRows);
+    }
+
+    float presetMenuHeight() const
+    {
+        const float room = viewHeight() - kTopBarHeight - kControlBarHeight - 12.0f;
+        return std::min(presetMenuContentHeight(), std::max(kDropdownRowH, room));
+    }
+
+    void setPresetMenuScroll(float scroll)
+    {
+        presetMenuScroll = std::clamp(scroll, 0.0f, presetMenuContentHeight() - presetMenuHeight());
+    }
+
+    // Opens the menu with the active preset in view.
+    void scrollPresetMenuToActive()
+    {
+        std::size_t row = 1; // below the "Factory" header
+        float activeY = 0.0f;
+        for (const uint32_t i : visibleFactoryIndices())
+        {
+            if (activePresetName == kPresets[i].name)
+                activeY = static_cast<float>(row) * kDropdownRowH;
+            ++row;
+        }
+        row += hiddenFactoryPresets.empty() ? 1 : 2; // "Restore Hidden" and the "Custom" header
+        for (const CustomPreset& preset : customPresets)
+        {
+            if (activePresetName == preset.name)
+                activeY = static_cast<float>(row) * kDropdownRowH;
+            ++row;
+        }
+        setPresetMenuScroll(activeY - (presetMenuHeight() - kDropdownRowH) * 0.5f);
+    }
+
     bool handleDropdownClick(float mx, float my)
     {
         const float dropX = 12.0f;
         const float dropY = kTopBarHeight + kControlBarHeight;
         const float dropW = 220.0f;
         const std::vector<uint32_t> visibleFactory = visibleFactoryIndices();
-        const uint32_t restoreRow = hiddenFactoryPresets.empty() ? 0 : 1;
-        const uint32_t customRows = customPresets.empty() ? 0 : static_cast<uint32_t>(1 + customPresets.size());
-        const float dropH = kDropdownRowH * (1 + static_cast<uint32_t>(visibleFactory.size()) + restoreRow + customRows);
+        const float dropH = presetMenuHeight();
 
         // Bounding box check on both axes - previously only X was checked,
         // so any click below the dropdown but still under its X range (e.g.
@@ -2760,7 +2807,7 @@ private:
         if (mx < dropX || mx > dropX + dropW || my < dropY || my >= dropY + dropH)
             return false;
 
-        float rowY = dropY + kDropdownRowH; // skip "Factory" header row
+        float rowY = dropY - presetMenuScroll + kDropdownRowH; // skip "Factory" header row
         for (uint32_t i : visibleFactory)
         {
             if (my >= rowY && my < rowY + kDropdownRowH)
@@ -4361,9 +4408,7 @@ private:
         const float dropY = kTopBarHeight + kControlBarHeight + (1.0f - dropdownAnim) * -8.0f;
         const float dropW = 220.0f;
         const std::vector<uint32_t> visibleFactory = visibleFactoryIndices();
-        const uint32_t restoreRow = hiddenFactoryPresets.empty() ? 0 : 1;
-        const uint32_t customRows = customPresets.empty() ? 0 : static_cast<uint32_t>(1 + customPresets.size());
-        const float dropH = kDropdownRowH * (1 + static_cast<uint32_t>(visibleFactory.size()) + restoreRow + customRows);
+        const float dropH = presetMenuHeight();
 
         beginPath();
         rect(dropX - 20.0f, dropY - 10.0f, dropW + 40.0f, dropH + 40.0f);
@@ -4382,7 +4427,7 @@ private:
         save();
         scissor(dropX, dropY, dropW, dropH);
 
-        float rowY = dropY;
+        float rowY = dropY - presetMenuScroll;
 
         fontSize(10.5f);
         fillColor(kColorTextMuted);
@@ -4443,6 +4488,18 @@ private:
                 drawPresetRow(dropX, rowY, dropW, p.name.c_str(), p.name == activePresetName);
                 rowY += kDropdownRowH;
             }
+        }
+
+        const float contentH = presetMenuContentHeight();
+        if (contentH > dropH)
+        {
+            const float thumbH = std::max(24.0f, dropH * dropH / contentH);
+            const float thumbY = dropY + (dropH - thumbH) * presetMenuScroll / (contentH - dropH);
+            beginPath();
+            roundedRect(dropX + dropW - 6.0f, thumbY + 2.0f, 3.0f, thumbH - 4.0f, 1.5f);
+            fillColor(Color(255, 255, 255, 0.3f));
+            fill();
+            closePath();
         }
 
         restore(); // matches the scissor save()
@@ -8624,6 +8681,7 @@ private:
     float paletteScrollOffset = 0.0f;
 
     bool presetDropdownOpen = false;
+    float presetMenuScroll = 0.0f;
     float dropdownAnim = 0.0f;
     std::string activePresetName = "Pristine Clean";
 
