@@ -2038,6 +2038,24 @@ private:
         bool newerFormat = false;
         parsePresetsFromStream(f, customPresets, &newerFormat);
         customPresetsReadOnly = newerFormat;
+        customPresetsFileTime = presetsFileTime();
+    }
+
+    std::filesystem::file_time_type presetsFileTime() const
+    {
+        std::error_code ec;
+        const auto time = std::filesystem::last_write_time(getPresetsFilePath(), ec);
+        return ec ? std::filesystem::file_time_type{} : time;
+    }
+
+    // Picks up presets written by another AmpForge instance or by hand.
+    // Called when the preset list opens, and before any change is written so
+    // that saving here doesn't drop them.
+    void reloadCustomPresetsIfChanged()
+    {
+        const auto time = presetsFileTime();
+        if (time != std::filesystem::file_time_type{} && time != customPresetsFileTime)
+            loadCustomPresets();
     }
 
     // Where a "Export" writes a preset to - separate from the main
@@ -2112,6 +2130,8 @@ private:
             triggerSaveToast("No presets found in that file");
             return;
         }
+
+        reloadCustomPresetsIfChanged();
 
         uint32_t skippedFactoryNames = 0;
         uint32_t importedCount = 0;
@@ -2199,6 +2219,7 @@ private:
             triggerSaveToast("Could not write the preset file");
             return false;
         }
+        customPresetsFileTime = presetsFileTime();
         return true;
     }
 
@@ -2400,6 +2421,7 @@ private:
     // custom or factory preset) falls through to the naming dialog.
     void handleSaveButtonClick()
     {
+        reloadCustomPresetsIfChanged();
         for (CustomPreset& existing : customPresets)
         {
             if (existing.name == activePresetName)
@@ -2456,6 +2478,7 @@ private:
 
     void deleteActiveCustomPreset()
     {
+        reloadCustomPresetsIfChanged();
         for (size_t i = 0; i < customPresets.size(); ++i)
         {
             if (customPresets[i].name == activePresetName)
@@ -2520,6 +2543,8 @@ private:
     {
         if (nameInputBuffer.empty())
             return;
+
+        reloadCustomPresetsIfChanged();
 
         // Saving under a name that already exists in the custom list updates
         // that preset in place instead of piling up duplicate entries - this
@@ -2683,7 +2708,10 @@ private:
         {
             presetDropdownOpen = !presetDropdownOpen;
             if (presetDropdownOpen)
+            {
+                reloadCustomPresetsIfChanged();
                 scrollPresetMenuToActive();
+            }
             return true;
         }
         x += presetBtnW + gap;
@@ -8772,6 +8800,7 @@ private:
     // still produces an in-memory list for this session, but save calls
     // refuse to overwrite it so a newer build's data can't be downgraded.
     bool customPresetsReadOnly = false;
+    std::filesystem::file_time_type customPresetsFileTime{}; // as of our last read/write
     bool factoryOverridesReadOnly = false;
 
     // Lets a factory preset (kPresets, compiled-in and otherwise read-only)
