@@ -410,6 +410,13 @@ static const char* const kCabinetIRStateKey = "cabinet_ir_path";
 // path - same reasoning and pattern as kCabinetIRStateKey above.
 static const char* const kNamModelStateKey = "nam_model_path";
 
+// "1" turns on the NAM block's loudness matching. Off without the key, so DAW
+// projects saved before it existed sound the same; the standalone, which has
+// no saved session, turns it on at start (see ChainUI::uiIdle()). State rather than a parameter: a new parameter can
+// only go after the output-only meters, which breaks the LV2 preset export
+// (see kParamInputLevel's comment).
+static const char* const kNamNormalizeStateKey = "nam_normalize";
+
 // NAM model architecture display and load-failure notification used to be
 // two more DPF State keys here (kNamModelInfoStateKey, kNamModelErrorStateKey),
 // pushed from ChainPlugin::setState() via Plugin::updateStateValue(). That
