@@ -804,9 +804,15 @@ protected:
                 DISTRHO_NAMESPACE::supportsAudioInput() &&
                 !DISTRHO_NAMESPACE::isAudioInputEnabled())
             {
+                if (!savedBufferSizeApplied)
+                {
+                    savedBufferSizeApplied = true;
+                    applySavedBufferSize();
+                }
                 if (DISTRHO_NAMESPACE::requestAudioInput())
                 {
                     audioInputAttemptsLeft = 0;
+                    ampforgeStandaloneAudioReopened();
                 }
                 else
                 {
@@ -1451,7 +1457,7 @@ protected:
         }
 
         // --- Standalone top-bar Settings button ---
-        if (standaloneAudioAvailable && ev.press && ev.button == 1)
+        if (audioSettingsAvailable() && ev.press && ev.button == 1)
         {
             float settingsX = 0.0f, settingsY = 0.0f;
             getAudioSettingsButtonRect(viewWidth(), settingsX, settingsY,
@@ -2942,6 +2948,70 @@ private:
             std::chrono::milliseconds(static_cast<int>(kAudioSettingsRefreshSec * 1000.0f));
     }
 
+    // macOS has no JACK server to ask, but DPF's native audio can change its
+    // own buffer size. The devices are the system defaults, so the panel only
+    // shows those.
+    bool nativeAudioSettings() const
+    {
+       #ifdef DISTRHO_OS_MAC
+        return standaloneApp && !standaloneAudioAvailable &&
+               DISTRHO_NAMESPACE::isUsingNativeAudio() &&
+               DISTRHO_NAMESPACE::supportsBufferSizeChanges();
+       #else
+        return false;
+       #endif
+    }
+
+    bool audioSettingsAvailable() const
+    {
+        return standaloneAudioAvailable || nativeAudioSettings();
+    }
+
+    int audioBufferSize() const
+    {
+        return nativeAudioSettings() ? static_cast<int>(DISTRHO_NAMESPACE::getBufferSize())
+                                     : ampforgeStandaloneAudioGetBufferSize();
+    }
+
+    static std::string getBufferSizeFilePath()
+    {
+        return getUserHomeDir() + "/.config/ampforge/audio_buffer_size.txt";
+    }
+
+    bool setNativeBufferSize(int frames)
+    {
+        const bool ok = DISTRHO_NAMESPACE::requestBufferSizeChange(static_cast<uint>(frames));
+        ampforgeStandaloneAudioReopened();
+        return ok;
+    }
+
+    void applySavedBufferSize()
+    {
+        if (!nativeAudioSettings())
+            return;
+
+        int frames = 0;
+        std::ifstream file(getBufferSizeFilePath());
+        if (!(file >> frames) || frames == audioBufferSize())
+            return;
+        // Only sizes the panel offers: the file may have been edited by hand.
+        if (std::find(std::begin(kAudioBufferSizes), std::end(kAudioBufferSizes), frames) != std::end(kAudioBufferSizes))
+            setNativeBufferSize(frames);
+    }
+
+    bool changeBufferSize(int frames)
+    {
+        if (!nativeAudioSettings())
+            return ampforgeStandaloneAudioSetBufferSize(frames);
+        if (!setNativeBufferSize(frames))
+            return false;
+
+        std::error_code ec;
+        std::filesystem::create_directories(getUserHomeDir() + "/.config/ampforge", ec);
+        std::ofstream(getBufferSizeFilePath(), std::ios::trunc) << frames << "\n";
+        return true;
+    }
+
     void openAudioSettings()
     {
         audioSettingsOpen = true;
@@ -2952,7 +3022,7 @@ private:
 
     void cycleAudioBufferSize(int direction)
     {
-        const int current = ampforgeStandaloneAudioGetBufferSize();
+        const int current = audioBufferSize();
         const int count = static_cast<int>(sizeof(kAudioBufferSizes) / sizeof(kAudioBufferSizes[0]));
 
         int index = -1;
@@ -2982,7 +3052,7 @@ private:
         }
 
         const int requested = kAudioBufferSizes[index];
-        if (ampforgeStandaloneAudioSetBufferSize(requested))
+        if (changeBufferSize(requested))
             setAudioSettingsMessage("Requested buffer size: " + std::to_string(requested) + " samples", false);
         else
             setAudioSettingsMessage("Could not change buffer size - the audio server refused it.", true);
@@ -3106,6 +3176,12 @@ private:
         }
 
         int direction = 0;
+        if (nativeAudioSettings())
+        {
+            if (audioSettingsArrowHit(mx, my, boxX, boxY, 1, direction))
+                cycleAudioBufferSize(direction);
+            return;
+        }
         if (audioSettingsArrowHit(mx, my, boxX, boxY, 0, direction))
             cycleAudioSampleRate(direction);
         else if (audioSettingsArrowHit(mx, my, boxX, boxY, 1, direction))
@@ -4252,7 +4328,7 @@ private:
         // the same place every other app puts one fixes that discoverability
         // problem without adding any UI to the plugin builds (where the
         // host itself owns the audio device).
-        if (standaloneAudioAvailable)
+        if (audioSettingsAvailable())
         {
             float settingsX = 0.0f, settingsY = 0.0f;
             getAudioSettingsButtonRect(width, settingsX, settingsY, standaloneApp);
@@ -4705,6 +4781,8 @@ private:
         if (!audioSettingsOpen)
             return;
 
+        const bool native = nativeAudioSettings();
+
         beginPath();
         rect(0.0f, 0.0f, width, height);
         fillColor(kColorModalOverlay.withAlpha(0.6f));
@@ -4741,7 +4819,8 @@ private:
         fontSize(10.5f);
         fillColor(kColorTextMuted);
         text(boxX + 20.0f, boxY + 41.0f,
-             "Standalone app - changes take effect immediately.", nullptr);
+             native ? "Input and output follow System Settings > Sound when the app starts."
+                    : "Standalone app - changes take effect immediately.", nullptr);
 
         // Same geometry as audioSettingsArrowHit(), so what is drawn and
         // what is clickable can never drift apart.
@@ -4751,7 +4830,7 @@ private:
         const float valueRightX = leftArrowX - 14.0f;
         const float valueMaxW = valueRightX - (boxX + 150.0f);
 
-        auto drawRow = [&](int row, const char* label, const std::string& value)
+        auto drawRow = [&](int row, const char* label, const std::string& value, bool editable)
         {
             const float rowY = boxY + kAudioSettingsRowsTop + row * kAudioSettingsRowH;
             const float centerY = rowY + kAudioSettingsRowH * 0.5f;
@@ -4770,8 +4849,11 @@ private:
             text(valueRightX, centerY, shown.c_str(), nullptr);
 
             const float arrowY = rowY + (kAudioSettingsRowH - arrowH) * 0.5f;
-            drawButton(leftArrowX, arrowY, arrowW, arrowH, "<", false);
-            drawButton(rightArrowX, arrowY, arrowW, arrowH, ">", false);
+            if (editable)
+            {
+                drawButton(leftArrowX, arrowY, arrowW, arrowH, "<", false);
+                drawButton(rightArrowX, arrowY, arrowW, arrowH, ">", false);
+            }
 
             beginPath();
             rect(boxX + 20.0f, rowY + kAudioSettingsRowH - 1.0f, kAudioSettingsBoxW - 40.0f, 1.0f);
@@ -4780,8 +4862,9 @@ private:
             closePath();
         };
 
-        const int sampleRate = ampforgeStandaloneAudioGetSampleRate();
-        const int bufferSize = ampforgeStandaloneAudioGetBufferSize();
+        const int sampleRate = native ? static_cast<int>(getSampleRate() + 0.5)
+                                      : ampforgeStandaloneAudioGetSampleRate();
+        const int bufferSize = audioBufferSize();
 
         char sampleRateText[64];
         if (sampleRate > 0)
@@ -4809,10 +4892,12 @@ private:
             return "Not connected";
         };
 
-        drawRow(0, "Sample Rate", sampleRateText);
-        drawRow(1, "Buffer Size", bufferText);
-        drawRow(2, "Input", portLabel(audioInputOptions, audioInputIndex));
-        drawRow(3, "Output", portLabel(audioOutputOptions, audioOutputIndex));
+        drawRow(0, "Sample Rate", sampleRateText, !native);
+        drawRow(1, "Buffer Size", bufferText, true);
+        drawRow(2, "Input", native ? safeString(ampforgeStandaloneAudioGetInputName())
+                                   : portLabel(audioInputOptions, audioInputIndex), !native);
+        drawRow(3, "Output", native ? safeString(ampforgeStandaloneAudioGetOutputName())
+                                    : portLabel(audioOutputOptions, audioOutputIndex), !native);
 
         if (!audioSettingsMessage.empty())
         {
@@ -8710,6 +8795,7 @@ private:
     // unavailable.
     bool standaloneAudioAvailable = false;
     bool audioSettingsOpen = false;
+    bool savedBufferSizeApplied = false;
     std::vector<std::string> audioInputOptions;
     std::vector<std::string> audioOutputOptions;
     int audioInputIndex = 0;

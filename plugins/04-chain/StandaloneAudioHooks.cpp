@@ -32,6 +32,8 @@
 
 #if defined(__linux__)
 # include <dlfcn.h>
+#elif defined(__APPLE__)
+# include <CoreAudio/CoreAudio.h>
 #endif
 
 namespace {
@@ -127,6 +129,44 @@ bool loadApi()
 }
 
 #endif // __linux__
+
+#if defined(__APPLE__)
+std::string defaultDeviceName(AudioObjectPropertySelector which)
+{
+    AudioObjectPropertyAddress address = { which,
+                                           kAudioObjectPropertyScopeGlobal, 0 };
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &device) != noErr ||
+        device == kAudioObjectUnknown)
+        return std::string();
+
+    address.mSelector = kAudioObjectPropertyName;
+    CFStringRef name = nullptr;
+    size = sizeof(name);
+    if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &name) != noErr || name == nullptr)
+        return std::string();
+
+    char buffer[256] = {};
+    const bool ok = CFStringGetCString(name, buffer, sizeof(buffer), kCFStringEncodingUTF8);
+    CFRelease(name);
+    return ok ? std::string(buffer) : std::string();
+}
+
+// DPF opens the default devices once and doesn't follow later changes, so
+// remember what they were then. Reset when the devices are opened again.
+struct OpenedDevices
+{
+    std::string outputName = defaultDeviceName(kAudioHardwarePropertyDefaultOutputDevice);
+    std::string inputName = defaultDeviceName(kAudioHardwarePropertyDefaultInputDevice);
+};
+
+OpenedDevices& openedDevices()
+{
+    static OpenedDevices devices;
+    return devices;
+}
+#endif
 
 struct AudioBridge
 {
@@ -475,6 +515,34 @@ const char* ampforgeStandaloneAudioGetOutputPort()
 bool ampforgeStandaloneAudioSetOutputPort(const char* name)
 {
     return setPort(false, name);
+}
+
+const char* ampforgeStandaloneAudioGetOutputName()
+{
+#if defined(__APPLE__)
+    return openedDevices().outputName.c_str();
+#else
+    if (!ensureOpen())
+        return "";
+    refreshLocked();
+    return bridge().output.c_str();
+#endif
+}
+
+const char* ampforgeStandaloneAudioGetInputName()
+{
+#if defined(__APPLE__)
+    return openedDevices().inputName.c_str();
+#else
+    return "";
+#endif
+}
+
+void ampforgeStandaloneAudioReopened()
+{
+#if defined(__APPLE__)
+    openedDevices() = OpenedDevices();
+#endif
 }
 
 void ampforgeStandaloneAudioRefresh()

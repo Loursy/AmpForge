@@ -418,7 +418,10 @@ refused. Sample-rate changes need PipeWire's `clock.force-rate`; a plain
 silently doing nothing. This button only exists in the standalone app -
 in VST3/LV2/CLAP builds the host owns the audio device.
 
-On Windows and macOS that panel doesn't exist yet: DPF's native audio
+On macOS the same button lets you change the **Buffer Size**, which is
+remembered for next time, and shows the sample rate and the devices in use.
+
+On Windows that panel doesn't exist yet. On both, DPF's native audio
 backend opens the system default input/output devices, and the rate is
 whatever the OS/device negotiates. To use a different device, change the
 default in the OS sound settings and restart the app. (A device picker is
