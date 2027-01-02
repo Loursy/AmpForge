@@ -15,7 +15,8 @@ add_executable(ampforge_tests
     test_blocks.cpp
     test_effectchain.cpp
     test_pitchdetector.cpp
-    test_presetfile.cpp)
+    test_presetfile.cpp
+    test_presetfiles.cpp)
 
 target_include_directories(ampforge_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../core"
