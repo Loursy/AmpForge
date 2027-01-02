@@ -511,10 +511,17 @@ static const PedalDef kPedalDefs[] =
     // unlike Amp's own Bass/Mid/Treble tone stack, every band's center
     // frequency is adjustable here too, not fixed per Amp Type voicing.
     // Appended at the end like Autotune/De-esser above, same reasoning
-    // (existing entries' indices stay stable). No KnobDef list - each
-    // band is a single draggable point on the EQ curve graph instead (see
-    // hasEqCurve/kEqBands/drawEqCurve()), not six separate knobs.
+    // (existing entries' indices stay stable). The knobs below aren't drawn
+    // as knobs: each band is a draggable point on the EQ curve graph (see
+    // hasEqCurve/kEqBands/drawEqCurve()), and these are its value chips in
+    // the card header, Freq and Gain per band (see eqChipRect()).
     { "EQ",         kParamEqOn, kParamEqBypass, kParamEqPosition, 18, Color(170, 210, 90), {
+        { "Low",  kParamEqLowFreq,    40.0f,   500.0f, "Hz", 0, false },
+        { "",     kParamEqLowGain,   -15.0f,    15.0f, "dB", 1, false },
+        { "Mid",  kParamEqMidFreq,   200.0f,  5000.0f, "Hz", 0, false },
+        { "",     kParamEqMidGain,   -15.0f,    15.0f, "dB", 1, false },
+        { "High", kParamEqHighFreq, 1000.0f, 12000.0f, "Hz", 0, false },
+        { "",     kParamEqHighGain,  -15.0f,    15.0f, "dB", 1, false },
     }, false, nullptr, StompShape::Wide, StompIcon::Eq, "Load File...", false, true },
     // Doubler/Harmonizer/Exciter - three more vocal-oriented blocks,
     // appended at the end like Autotune/De-esser/EQ above, same reasoning
@@ -1640,6 +1647,17 @@ protected:
 
                 if (def.hasEqCurve)
                 {
+                    for (int k = 0; k < 6; ++k)
+                    {
+                        float x, chipY, w, h;
+                        eqChipRect(k, moduleW, cardY, x, chipY, w, h);
+                        if (mx >= x && mx <= x + w && my >= chipY && my <= chipY + h)
+                        {
+                            startKnobEdit(pedalIndex, k);
+                            return true;
+                        }
+                    }
+
                     // Same graph rect drawEqCurve() draws into - see its
                     // own call in drawModuleCard().
                     const float gx = kModuleLeft + 16.0f;
@@ -7985,6 +8003,91 @@ private:
         return y + h * (1.0f - std::clamp(t, 0.0f, 1.0f));
     }
 
+    // Value chip k of the EQ card: Freq and Gain of each band, in the header
+    // to the left of the bypass toggle. Shared by drawing and hit-testing.
+    static void eqChipRect(int k, float moduleW, float cardY, float& x, float& y, float& w, float& h)
+    {
+        constexpr float bandW = 142.0f;
+        const float right = kModuleLeft + moduleW - kRemoveSize - 12.0f - 10.0f - kHeaderToggleW - 18.0f;
+        w = 54.0f;
+        h = kValueChipH;
+        x = right - bandW * static_cast<float>(3 - k / 2) + 30.0f + static_cast<float>(k % 2) * (w + 4.0f);
+        y = cardY + (kModuleHeaderH - h) * 0.5f;
+    }
+
+    void drawEqChips(int pedalIndex, float cardY, float moduleW, float alpha)
+    {
+        const PedalDef& def = kPedalDefs[pedalIndex];
+        save();
+        globalAlpha(alpha);
+        for (int k = 0; k < 6; ++k)
+        {
+            const KnobDef& knob = def.knobs[static_cast<size_t>(k)];
+            const bool isEditing = editingKnobPedal == pedalIndex && editingKnobIndex == k;
+            const bool highlighted = isEditing || eqDraggingBand == k / 2;
+
+            float x, y, w, h;
+            eqChipRect(k, moduleW, cardY, x, y, w, h);
+
+            char buf[32];
+            formatKnobValue(knob, paramValues[knob.paramIndex], buf, sizeof(buf));
+            const std::string value = isEditing ? knobEditBuffer + "|" : std::string(buf);
+
+            beginPath();
+            roundedRect(x, y, w, h, 4.0f);
+            fillColor(isEditing ? kColorBackground : kColorTooltipBg);
+            fill();
+            strokeWidth(1.0f);
+            strokeColor(highlighted ? def.accent.withAlpha(0.9f) : Color(70, 70, 82, 0.5f));
+            stroke();
+            closePath();
+
+            fontSize(11.0f);
+            fillColor(isEditing ? kColorTextPrimary : def.accent);
+            textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+            text(x + w * 0.5f, y + h * 0.5f, value.c_str(), nullptr);
+
+            if (knob.label[0] != '\0')
+            {
+                fontSize(10.5f);
+                fillColor(kColorTextMuted);
+                textAlign(ALIGN_RIGHT | ALIGN_MIDDLE);
+                text(x - 5.0f, y + h * 0.5f, knob.label, nullptr);
+            }
+        }
+        restore();
+    }
+
+    // While an EQ value is being typed, show its allowed range just below its
+    // chip: typed values are clamped, which looks like a bug without it.
+    void drawEqEditRange(int pedalIndex, float cardY, float moduleW)
+    {
+        if (editingKnobPedal != pedalIndex || editingKnobIndex < 0 || editingKnobIndex >= 6)
+            return;
+
+        const KnobDef& knob = kPedalDefs[pedalIndex].knobs[static_cast<size_t>(editingKnobIndex)];
+        char range[48];
+        std::snprintf(range, sizeof(range), "%.0f to %.0f %s", knob.minVal, knob.maxVal, knob.unit);
+
+        float x, y, w, h;
+        eqChipRect(editingKnobIndex, moduleW, cardY, x, y, w, h);
+        constexpr float boxW = 112.0f, boxH = 18.0f;
+        const float boxX = x + (w - boxW) * 0.5f;
+        const float boxY = cardY + kModuleHeaderH + 8.0f;
+
+        save();
+        beginPath();
+        roundedRect(boxX, boxY, boxW, boxH, 4.0f);
+        fillColor(kColorTooltipBg);
+        fill();
+        closePath();
+        fontSize(11.0f);
+        fillColor(kColorTextPrimary);
+        textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+        text(boxX + boxW * 0.5f, boxY + boxH * 0.5f, range, nullptr);
+        restore();
+    }
+
     // The EQ pedal's curve graph - a log-frequency/dB response plot (like
     // a real parametric EQ plugin) with one draggable point per band,
     // replacing the generic knob row entirely for this one pedal (see
@@ -8010,11 +8113,15 @@ private:
         fill();
         closePath();
 
-        // A few sparse gridlines - full axis labels don't fit this card's
-        // height, so just enough to read roughly where a band sits.
+        // A few sparse, labelled gridlines - just enough to read roughly
+        // where a band sits; exact values are in the header chips.
+        fontSize(9.0f);
         for (const float f : { 100.0f, 1000.0f, 10000.0f })
         {
             const float gx = eqFreqToX(f, x, w);
+            fillColor(kColorTextMuted.withAlpha(0.7f * alpha));
+            textAlign(ALIGN_LEFT | ALIGN_BOTTOM);
+            text(gx + 3.0f, y + h - 2.0f, f < 1000.0f ? "100" : (f < 10000.0f ? "1k" : "10k"), nullptr);
             beginPath();
             moveTo(gx, y);
             lineTo(gx, y + h);
@@ -8023,6 +8130,9 @@ private:
             stroke();
             closePath();
         }
+        textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+        text(x + 4.0f, eqGainToY(10.0f, y, h), "+10 dB", nullptr);
+        text(x + 4.0f, eqGainToY(-10.0f, y, h), "-10 dB", nullptr);
         const float zeroY = eqGainToY(0.0f, y, h);
         beginPath();
         moveTo(x, zeroY);
@@ -8318,8 +8428,10 @@ private:
             }
             if (def.hasEqCurve)
             {
+                drawEqChips(pedalIndex, drawY, moduleW, alpha);
                 drawEqCurve(kModuleLeft + 16.0f, drawY + kModuleHeaderH + 6.0f,
                             moduleW - 32.0f, kKnobAreaH - 12.0f, knobAlpha);
+                drawEqEditRange(pedalIndex, drawY, moduleW);
             }
             else
             {
