@@ -2793,6 +2793,11 @@ private:
 
     bool handleDropdownClick(float mx, float my)
     {
+        // Clamp first: the window may have been resized or the row list may
+        // have shrunk (e.g. "Restore Hidden") while the menu stayed open, so
+        // hit-testing must use the same clamped offset the drawing does.
+        setPresetMenuScroll(presetMenuScroll);
+
         const float dropX = 12.0f;
         const float dropY = kTopBarHeight + kControlBarHeight;
         const float dropW = 220.0f;
@@ -4397,6 +4402,10 @@ private:
     {
         if (dropdownAnim < 0.001f)
             return;
+
+        // Keep the offset valid if the row list or available height changed
+        // while the menu was open (window resize, "Restore Hidden", ...).
+        setPresetMenuScroll(presetMenuScroll);
 
         // Fade in/out and settle down into place, instead of popping
         // instantly - and everything below rides on one global alpha
