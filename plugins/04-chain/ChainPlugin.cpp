@@ -69,7 +69,7 @@ class ChainPlugin : public Plugin
 {
 public:
     ChainPlugin()
-        : Plugin(kParamCount, kProgramCount, 3) // states: Cabinet IR file path, preset-import file path, NAM model file path
+        : Plugin(kParamCount, kProgramCount, 4) // states: Cabinet IR file path, preset-import file path, NAM model file path, NAM normalize
     {
         gateBlock.setThresholdDB(-50.0f);
         gateBlock.setAttackMs(5.0f);
@@ -1487,6 +1487,13 @@ protected:
             state.hints = kStateIsFilenamePath;
             state.defaultValue = "";
         }
+        else if (index == 3)
+        {
+            state.key = kNamNormalizeStateKey;
+            state.label = "NAM Normalize";
+            state.description = "Match the loudness of NAM captures (1 = on, 0 = off).";
+            state.defaultValue = "0";
+        }
     }
 
     // Called by the host when it wants to persist our state (saving a
@@ -1497,6 +1504,8 @@ protected:
             return String(cabinetIRPath.c_str());
         if (std::strcmp(key, kNamModelStateKey) == 0)
             return String(namModelPath.c_str());
+        if (std::strcmp(key, kNamNormalizeStateKey) == 0)
+            return String(namNormalize ? "1" : "0");
         return String();
     }
 
@@ -1520,6 +1529,11 @@ protected:
                 updateStateValue(key, value);
                 suppressingStatePush = false;
             }
+        }
+        else if (std::strcmp(key, kNamNormalizeStateKey) == 0)
+        {
+            namNormalize = std::strcmp(value, "1") == 0;
+            namBlock.setNormalize(namNormalize);
         }
         else if (std::strcmp(key, kNamModelStateKey) == 0)
         {
@@ -1789,6 +1803,7 @@ private:
     // The loaded .nam model's path, carried as DPF State rather than a
     // Parameter - see initState()/getState()/setState() above.
     std::string namModelPath;
+    bool namNormalize = false;
     // Guards setState()'s updateStateValue() calls against DPF's own
     // re-entrancy: Plugin::updateStateValue() is documented to call
     // setState() again itself before notifying the UI (see its doc comment

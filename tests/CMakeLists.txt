@@ -14,6 +14,7 @@ add_executable(ampforge_tests
     test_biquad.cpp
     test_blocks.cpp
     test_effectchain.cpp
+    test_namloudness.cpp
     test_pitchdetector.cpp
     test_presetfile.cpp)
 

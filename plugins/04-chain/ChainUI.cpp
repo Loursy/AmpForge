@@ -818,6 +818,13 @@ protected:
             }
         }
 
+        if (standaloneApp && !namNormalizeInitialized)
+        {
+            namNormalizeInitialized = true;
+            if (!namNormalizeOn())
+                toggleNamNormalize();
+        }
+
         // Blink the preset-name caret independently of mouse/key traffic -
         // uiIdle() is the only thing guaranteed to run while the dialog sits
         // there untouched.
@@ -1706,6 +1713,17 @@ protected:
                         {
                             requestStateFile(def.stateKey);
                             return true;
+                        }
+
+                        if (std::strcmp(def.stateKey, kNamModelStateKey) == 0)
+                        {
+                            float x, y2, w, h;
+                            namNormalizeRect(knobX, knobCenterY, x, y2, w, h);
+                            if (mx >= x && mx <= x + w && my >= y2 && my <= y2 + h)
+                            {
+                                toggleNamNormalize();
+                                return true;
+                            }
                         }
 
                         // The TONE3000 button sits right after the file
@@ -5252,6 +5270,48 @@ private:
         y = centerY - kFileLoaderH * 0.5f;
     }
 
+    // "Normalize" switch: second row of the NAM card, under TONE3000.
+    static void namNormalizeRect(float fileLoaderX, float centerY, float& x, float& y, float& w, float& h)
+    {
+        x = fileLoaderX + kFileLoaderW + 8.0f;
+        y = centerY + kFileLoaderH * 0.5f + 8.0f;
+        w = kTone3000CardButtonW;
+        h = 22.0f;
+    }
+
+    bool namNormalizeOn() const
+    {
+        const auto it = stateValues.find(kNamNormalizeStateKey);
+        return it != stateValues.end() && it->second == "1";
+    }
+
+    void toggleNamNormalize()
+    {
+        const char* const value = namNormalizeOn() ? "0" : "1";
+        setState(kNamNormalizeStateKey, value);
+        stateChanged(kNamNormalizeStateKey, value); // the standalone doesn't echo setState() back
+    }
+
+    void drawNamNormalize(float fileLoaderX, float centerY, const PedalDef& def, float alpha)
+    {
+        float x, y, w, h;
+        namNormalizeRect(fileLoaderX, centerY, x, y, w, h);
+        const bool on = namNormalizeOn();
+
+        save();
+        globalAlpha(alpha);
+        beginPath();
+        circle(x + 9.0f, y + h * 0.5f, 3.6f);
+        fillColor(on ? Color(def.accent, Color(255, 255, 255), 0.3f) : Color(255, 255, 255, 0.14f));
+        fill();
+        closePath();
+        fontSize(11.0f);
+        fillColor(on ? kColorTextPrimary : kColorTextMuted);
+        textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+        text(x + 19.0f, y + h * 0.5f, "Normalize", nullptr);
+        restore();
+    }
+
     bool isTone3000Slot(const PedalDef& def) const
     {
         if (def.stateKey == nullptr)
@@ -8337,6 +8397,8 @@ private:
                 if (def.hasFileLoader)
                 {
                     drawFileLoaderButton(knobX, knobCenterY, def, knobAlpha);
+                    if (std::strcmp(def.stateKey, kNamModelStateKey) == 0)
+                        drawNamNormalize(knobX, knobCenterY, def, knobAlpha);
 
                     // NAM and Cabinet get the TONE3000 shortcut right next to
                     // their file loader: "I don't have a file, get me one".
@@ -8730,6 +8792,7 @@ private:
     bool audioInputRequested = false;
     int audioInputAttemptsLeft = 0;
     std::chrono::steady_clock::time_point nextAudioInputAttempt{};
+    bool namNormalizeInitialized = false;
     AmpForgeUpdate::Checker updateChecker;
     AmpForgeUpdate::UpdateInfo updateInfo;
     AmpForgeUpdate::InstallResult updateInstall;

@@ -1,6 +1,7 @@
 #pragma once
 #include "AudioBlock.hpp"
 #include "Denormal.hpp"
+#include "NamLoudness.hpp"
 #include "NAM/dsp.h"
 #include "NAM/get_dsp.h"
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 /*
  * NamBlock - runs the signal through a neural network loaded from a .nam
@@ -56,6 +58,7 @@ public:
 
     void setInputTrim(float db)  { inputGainLinear = std::pow(10.0f, db / 20.0f); }
     void setOutputTrim(float db) { outputGainLinear = std::pow(10.0f, db / 20.0f); }
+    void setNormalize(bool on)   { normalize.store(on, std::memory_order_relaxed); }
     void setMix(float m)         { mix = std::clamp(m, 0.0f, 1.0f); }
 
     float processSample(float input) override
@@ -70,7 +73,9 @@ public:
         NAM_SAMPLE* outChannels[1] = { &outSample };
         models[static_cast<size_t>(active)]->process(inChannels, outChannels, 1);
 
-        const float wet = flushDenormal(static_cast<float>(outSample)) * outputGainLinear;
+        const float loudnessGain =
+            normalize.load(std::memory_order_relaxed) ? loudnessGains[static_cast<size_t>(active)] : 1.0f;
+        const float wet = flushDenormal(static_cast<float>(outSample)) * outputGainLinear * loudnessGain;
         return input * (1.0f - mix) + wet * mix;
     }
 
@@ -108,12 +113,15 @@ public:
         // Preallocates nam's internal buffers and prewarms - must happen here,
         // off the audio thread, since process() would otherwise do this
         // lazily (and expensively) on its first call.
+        const float loudnessGain = measureLoudnessGain(*model, sampleRate);
         model->Reset(sampleRate, 1);
 
         architecture = config.architecture;
 
         const int active = activeModel.load(std::memory_order_acquire);
         const size_t next = (active < 0) ? 0 : (1 - static_cast<size_t>(active));
+        // Stored per slot, so model and gain always switch together.
+        loudnessGains[next] = loudnessGain;
         models[next] = std::move(model);
         activeModel.store(static_cast<int>(next), std::memory_order_release);
         return true;
@@ -140,6 +148,25 @@ public:
     const std::string& getLastError() const { return lastError; }
 
 private:
+    static float measureLoudnessGain(nam::DSP& model, double rate)
+    {
+        constexpr int kBlock = 256;
+        model.Reset(rate, kBlock);
+
+        std::vector<float> samples = namTestSignal(rate);
+        std::vector<NAM_SAMPLE> in(kBlock), out(kBlock);
+        NAM_SAMPLE* inChannels[1]  = { in.data() };
+        NAM_SAMPLE* outChannels[1] = { out.data() };
+        for (size_t done = 0; done < samples.size(); done += kBlock)
+        {
+            const int count = static_cast<int>(std::min<size_t>(kBlock, samples.size() - done));
+            std::copy_n(samples.begin() + static_cast<std::ptrdiff_t>(done), count, in.begin());
+            model.process(inChannels, outChannels, count);
+            std::copy_n(out.begin(), count, samples.begin() + static_cast<std::ptrdiff_t>(done));
+        }
+        return namLoudnessGain(rmsDb(samples));
+    }
+
     double sampleRate = 44100.0;
     float inputGainLinear  = 1.0f;
     float outputGainLinear = 1.0f;
@@ -148,6 +175,8 @@ private:
     std::string lastError;
 
     std::array<std::unique_ptr<nam::DSP>, 2> models;
+    std::array<float, 2> loudnessGains{{1.0f, 1.0f}};
+    std::atomic<bool> normalize{false};
     std::atomic<int> activeModel{-1};
 };
 

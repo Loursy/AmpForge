@@ -106,7 +106,7 @@ migrate; do not add metadata to this file.
 ## Host session state
 
 DAW sessions store plugin state as DPF key/value strings. Keys currently
-include `cabinet_ir_path`, `nam_model_path`, and the transient
+include `cabinet_ir_path`, `nam_model_path`, `nam_normalize`, and the transient
 `preset_import_path` (see `ChainParameters.hpp`). Rules:
 
 1. **Add keys, never rename or repurpose one.** A renamed key reads as
