@@ -88,4 +88,9 @@ AMPFORGE_STANDALONE_WEAK void ampforgeStandaloneAudioRefresh()
 {
 }
 
+AMPFORGE_STANDALONE_WEAK bool ampforgeStandaloneAudioInputLost()
+{
+    return false;
+}
+
 } // extern "C"

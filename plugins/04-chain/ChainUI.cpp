@@ -218,6 +218,7 @@ static constexpr float kAudioSettingsRefreshSec = 1.5f;
 // between them when the device or the OS permission isn't ready yet.
 static constexpr int kAudioInputAttempts = 4;
 static constexpr float kAudioInputRetryDelaySec = 2.0f;
+static constexpr float kAudioInputCheckSec = 0.5f;
 static constexpr float kAudioSettingsBoxW = 500.0f;
 static constexpr float kAudioSettingsBoxH = 340.0f;
 static constexpr float kAudioSettingsRowH = 44.0f;
@@ -814,6 +815,20 @@ protected:
                     nextAudioInputAttempt = now + std::chrono::milliseconds(
                         static_cast<int>(kAudioInputRetryDelaySec * 1000.0f));
                     d_stderr2("AmpForge: could not open the audio input device");
+                }
+            }
+
+            // Tell the player when the interface gets unplugged, instead of
+            // just going silent.
+            if (now >= nextAudioInputCheck && DISTRHO_NAMESPACE::isAudioInputEnabled())
+            {
+                nextAudioInputCheck = now + std::chrono::milliseconds(
+                    static_cast<int>(kAudioInputCheckSec * 1000.0f));
+                const bool lost = ampforgeStandaloneAudioInputLost();
+                if (lost != audioInputLost)
+                {
+                    audioInputLost = lost;
+                    anyChanged = true;
                 }
             }
         }
@@ -7069,11 +7084,27 @@ private:
         textLetterSpacing(0.0f);
 
         fontSize(10.0f);
-        fillColor(kColorInputAccent.withAlpha(0.85f));
+        fillColor(audioInputLost ? Color(230, 120, 120) : kColorInputAccent.withAlpha(0.85f));
         textAlign(ALIGN_RIGHT | ALIGN_MIDDLE);
         textLetterSpacing(0.5f);
-        text(x + moduleW - 12.0f, y + kModuleHeaderH * 0.5f, "ALWAYS ON", nullptr);
+        text(x + moduleW - 12.0f, y + kModuleHeaderH * 0.5f,
+             audioInputLost ? "DISCONNECTED" : "ALWAYS ON", nullptr);
         textLetterSpacing(0.0f);
+
+        if (audioInputLost)
+        {
+            const float messageY = y + kModuleHeaderH + 30.0f;
+            textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+            fontSize(14.0f);
+            fillColor(Color(230, 120, 120));
+            text(x + 16.0f, messageY, "Audio input unplugged", nullptr);
+            fontSize(12.0f);
+            fillColor(kColorTextPrimary);
+            text(x + 16.0f, messageY + 24.0f, "Plug it back in to keep playing.", nullptr);
+            fillColor(kColorTextMuted);
+            text(x + 16.0f, messageY + 44.0f, "No sound? Restart AmpForge.", nullptr);
+            return;
+        }
 
         const float knobCenterY = y + kModuleHeaderH + kKnobCenterYOffset;
         const float knobX = x + 50.0f;
@@ -8730,6 +8761,8 @@ private:
     bool audioInputRequested = false;
     int audioInputAttemptsLeft = 0;
     std::chrono::steady_clock::time_point nextAudioInputAttempt{};
+    std::chrono::steady_clock::time_point nextAudioInputCheck{};
+    bool audioInputLost = false;
     AmpForgeUpdate::Checker updateChecker;
     AmpForgeUpdate::UpdateInfo updateInfo;
     AmpForgeUpdate::InstallResult updateInstall;
