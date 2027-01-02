@@ -84,6 +84,20 @@ AMPFORGE_STANDALONE_WEAK bool ampforgeStandaloneAudioSetOutputPort(const char*)
     return false;
 }
 
+AMPFORGE_STANDALONE_WEAK const char* ampforgeStandaloneAudioGetOutputName()
+{
+    return "";
+}
+
+AMPFORGE_STANDALONE_WEAK const char* ampforgeStandaloneAudioGetInputName()
+{
+    return "";
+}
+
+AMPFORGE_STANDALONE_WEAK void ampforgeStandaloneAudioReopened()
+{
+}
+
 AMPFORGE_STANDALONE_WEAK void ampforgeStandaloneAudioRefresh()
 {
 }
