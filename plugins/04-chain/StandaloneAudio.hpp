@@ -63,6 +63,11 @@ bool ampforgeStandaloneAudioSetOutputPort(const char* name) AMPFORGE_STANDALONE_
 // so devices appearing/disappearing outside the app show up here too).
 void ampforgeStandaloneAudioRefresh() AMPFORGE_STANDALONE_WEAK;
 
+// True while the input device the native audio backend opened is unplugged.
+// Call it only once that input is open: the first call remembers the device.
+// macOS only, always false elsewhere.
+bool ampforgeStandaloneAudioInputLost() AMPFORGE_STANDALONE_WEAK;
+
 } // extern "C"
 
 #endif // AMPFORGE_STANDALONE_AUDIO_HPP_INCLUDED

@@ -32,6 +32,8 @@
 
 #if defined(__linux__)
 # include <dlfcn.h>
+#elif defined(__APPLE__)
+# include <CoreAudio/CoreAudio.h>
 #endif
 
 namespace {
@@ -127,6 +129,29 @@ bool loadApi()
 }
 
 #endif // __linux__
+
+#if defined(__APPLE__)
+AudioDeviceID defaultInputDevice()
+{
+    const AudioObjectPropertyAddress address = { kAudioHardwarePropertyDefaultInputDevice,
+                                                 kAudioObjectPropertyScopeGlobal, 0 };
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &device) != noErr)
+        return kAudioObjectUnknown;
+    return device;
+}
+
+// An unplugged interface disappears, but an aggregate device that contains
+// it stays around without any input streams. Both count as lost.
+bool hasInputStreams(AudioDeviceID device)
+{
+    const AudioObjectPropertyAddress address = { kAudioDevicePropertyStreams,
+                                                 kAudioObjectPropertyScopeInput, 0 };
+    UInt32 size = 0;
+    return AudioObjectGetPropertyDataSize(device, &address, 0, nullptr, &size) == noErr && size > 0;
+}
+#endif
 
 struct AudioBridge
 {
@@ -480,6 +505,17 @@ bool ampforgeStandaloneAudioSetOutputPort(const char* name)
 void ampforgeStandaloneAudioRefresh()
 {
     refreshLocked();
+}
+
+bool ampforgeStandaloneAudioInputLost()
+{
+#if defined(__APPLE__)
+    // DPF opens the default input once and doesn't follow later changes.
+    static const AudioDeviceID device = defaultInputDevice();
+    return device != kAudioObjectUnknown && !hasInputStreams(device);
+#else
+    return false;
+#endif
 }
 
 } // extern "C"

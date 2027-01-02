@@ -1,0 +1,57 @@
+diff --git a/distrho/src/jackbridge/rtaudio/RtAudio.cpp b/distrho/src/jackbridge/rtaudio/RtAudio.cpp
+index addfc0a6..928a7583 100644
+--- a/distrho/src/jackbridge/rtaudio/RtAudio.cpp
++++ b/distrho/src/jackbridge/rtaudio/RtAudio.cpp
+@@ -1677,6 +1677,24 @@ static void *coreStopStream( void *ptr )
+   pthread_exit( NULL );
+ }
+ 
++// CoreAudio can take streams away from a running device, e.g. when a USB
++// interface that is part of an aggregate device is unplugged. Check that the
++// buffers we were set up for are still there before touching them.
++static bool coreBuffersAvailable( const AudioBufferList *list, UInt32 firstStream, UInt32 nStreams,
++                                  unsigned int nChannels, unsigned int nFrames )
++{
++  if ( list == NULL || list->mNumberBuffers < firstStream + nStreams ) return false;
++
++  UInt32 channels = 0;
++  for ( UInt32 i=firstStream; i<firstStream+nStreams; i++ ) {
++    const AudioBuffer &buffer = list->mBuffers[i];
++    if ( buffer.mData == NULL ||
++         buffer.mDataByteSize < nFrames * buffer.mNumberChannels * sizeof( Float32 ) ) return false;
++    channels += buffer.mNumberChannels;
++  }
++  return channels >= nChannels;
++}
++
+ bool RtApiCore :: callbackEvent( AudioDeviceID deviceId,
+                                  const AudioBufferList *inBufferList,
+                                  const AudioBufferList *outBufferList )
+@@ -1737,7 +1755,11 @@ bool RtApiCore :: callbackEvent( AudioDeviceID deviceId,
+ 
+   if ( stream_.mode == OUTPUT || ( stream_.mode == DUPLEX && deviceId == outputDevice ) ) {
+ 
+-    if ( handle->drainCounter > 1 ) { // write zeros to the output stream
++    if ( !coreBuffersAvailable( outBufferList, handle->iStream[0], handle->nStreams[0],
++                                stream_.nDeviceChannels[0], stream_.bufferSize ) ) {
++      // the output streams are gone, there is nowhere to write to
++    }
++    else if ( handle->drainCounter > 1 ) { // write zeros to the output stream
+ 
+       if ( handle->nStreams[0] == 1 ) {
+         memset( outBufferList->mBuffers[handle->iStream[0]].mData,
+@@ -1844,7 +1866,13 @@ bool RtApiCore :: callbackEvent( AudioDeviceID deviceId,
+   inputDevice = handle->id[1];
+   if ( stream_.mode == INPUT || ( stream_.mode == DUPLEX && deviceId == inputDevice ) ) {
+ 
+-    if ( handle->nStreams[1] == 1 ) {
++    if ( !coreBuffersAvailable( inBufferList, handle->iStream[1], handle->nStreams[1],
++                                stream_.nDeviceChannels[1], stream_.bufferSize ) ) {
++      // the input streams are gone, feed silence to the user callback
++      memset( stream_.userBuffer[1], 0,
++              stream_.nUserChannels[1] * stream_.bufferSize * formatBytes( stream_.userFormat ) );
++    }
++    else if ( handle->nStreams[1] == 1 ) {
+       if ( stream_.doConvertBuffer[1] ) { // convert directly from CoreAudio stream buffer
+         convertBuffer( stream_.userBuffer[1],
+                        (char *) inBufferList->mBuffers[handle->iStream[1]].mData,

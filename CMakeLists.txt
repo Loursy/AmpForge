@@ -92,16 +92,22 @@ FetchContent_MakeAvailable(DPF)
 # turned the .patch file's LF line endings into CRLF (Git's default
 # core.autocrlf=true); .gitattributes keeps fresh checkouts LF too. The
 # reverse check makes re-configuring an already patched tree a no-op.
-set(_ampforge_dpf_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/dpf-mono-output.patch")
-execute_process(COMMAND git apply --ignore-whitespace --reverse --check "${_ampforge_dpf_patch}"
-  WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched OUTPUT_QUIET ERROR_QUIET)
-if(NOT _ampforge_dpf_patched EQUAL 0)
-  execute_process(COMMAND git apply --ignore-whitespace "${_ampforge_dpf_patch}"
-    WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched)
+#
+# dpf-input-device-lost.patch: on macOS, RtAudio crashed when the input went
+# away while running (e.g. unplugging the interface of an aggregate device).
+# It now feeds silence until the input is back.
+foreach(_ampforge_dpf_patch_name IN ITEMS dpf-mono-output dpf-input-device-lost)
+  set(_ampforge_dpf_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/${_ampforge_dpf_patch_name}.patch")
+  execute_process(COMMAND git apply --ignore-whitespace --reverse --check "${_ampforge_dpf_patch}"
+    WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched OUTPUT_QUIET ERROR_QUIET)
   if(NOT _ampforge_dpf_patched EQUAL 0)
-    message(FATAL_ERROR "Could not apply ${_ampforge_dpf_patch}")
+    execute_process(COMMAND git apply --ignore-whitespace "${_ampforge_dpf_patch}"
+      WORKING_DIRECTORY "${dpf_SOURCE_DIR}" RESULT_VARIABLE _ampforge_dpf_patched)
+    if(NOT _ampforge_dpf_patched EQUAL 0)
+      message(FATAL_ERROR "Could not apply ${_ampforge_dpf_patch}")
+    endif()
   endif()
-endif()
+endforeach()
 
 # --- Fetch NeuralAmpModelerCore the same way, for the chain plugin's NAM block ---
 # NeuralAmpModelerCore itself uses two git submodules (Dependencies/eigen and
