@@ -14,6 +14,7 @@
 #include "EqBlock.hpp"
 #include "ExciterBlock.hpp"
 #include "HarmonizerBlock.hpp"
+#include "TransposeBlock.hpp"
 #include "NoiseGateBlock.hpp"
 #include "PhaserBlock.hpp"
 #include "ReverbBlock.hpp"
@@ -204,6 +205,7 @@ AMPFORGE_TEST(every_block_stays_finite_on_real_audio)
     blocks.emplace_back(new ampforge::DeEsserBlock());
     blocks.emplace_back(new ampforge::DoublerBlock());
     blocks.emplace_back(new ampforge::HarmonizerBlock());
+    blocks.emplace_back(new ampforge::TransposeBlock());
     blocks.emplace_back(new ampforge::ExciterBlock());
 
     for (auto& block : blocks)
@@ -239,6 +241,7 @@ AMPFORGE_TEST(a_full_chain_of_every_block_stays_finite_and_bounded)
     ampforge::DeEsserBlock deEsser;
     ampforge::DoublerBlock doubler;
     ampforge::HarmonizerBlock harmonizer;
+    ampforge::TransposeBlock transpose;
     ampforge::ExciterBlock exciter;
 
     // Every block enabled at once, in one chain - the worst case for
@@ -248,7 +251,7 @@ AMPFORGE_TEST(a_full_chain_of_every_block_stays_finite_and_bounded)
     ampforge::AudioBlock* all[] = {
         &gate, &compressor, &wah, &screamer, &distortion, &amp, &cabinet,
         &chorus, &phaser, &tremolo, &delay, &reverb, &eq, &autotune, &deEsser,
-        &doubler, &harmonizer, &exciter,
+        &doubler, &harmonizer, &exciter, &transpose,
     };
 
     int position = 0;
@@ -273,4 +276,38 @@ AMPFORGE_TEST(a_full_chain_of_every_block_stays_finite_and_bounded)
     // Nothing in the default chain should turn a -14 dBFS input into
     // something that clips the host into oblivion.
     CHECK(peak < 20.0f);
+}
+
+// How much of a tone at `frequency` is in the signal (0..1 of its energy).
+static double toneShare(const std::vector<float>& signal, double frequency)
+{
+    double re = 0.0, im = 0.0, energy = 0.0;
+    for (size_t i = 0; i < signal.size(); ++i)
+    {
+        const double phase = 2.0 * M_PI * frequency * static_cast<double>(i) / kSampleRate;
+        re += signal[i] * std::cos(phase);
+        im += signal[i] * std::sin(phase);
+        energy += static_cast<double>(signal[i]) * signal[i];
+    }
+    return 2.0 * (re * re + im * im) / (energy * static_cast<double>(signal.size()));
+}
+
+AMPFORGE_TEST(transpose_moves_a_note_by_the_chosen_semitones)
+{
+    for (const int semitones : {-12, -5, -2, -1, 0, 1, 2, 7})
+    {
+        ampforge::TransposeBlock transpose;
+        transpose.setSampleRate(kSampleRate);
+        transpose.setSemitones(static_cast<float>(semitones));
+
+        std::vector<float> out;
+        for (int i = 0; i < 48000; ++i)
+        {
+            const float y = transpose.processSample(
+                0.2f * static_cast<float>(std::sin(2.0 * M_PI * 110.0 * i / kSampleRate)));
+            if (i >= 4800)
+                out.push_back(y);
+        }
+        CHECK(toneShare(out, 110.0 * std::pow(2.0, semitones / 12.0)) > 0.95);
+    }
 }

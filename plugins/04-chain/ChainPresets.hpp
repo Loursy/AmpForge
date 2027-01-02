@@ -117,6 +117,8 @@ static const PresetDefinition kPresets[kProgramCount] =
             /* Doubler on,pos,delay,depth,mix,bypass */ 0.0f, 10.0f, 20.0f, 4.0f, 0.4f, 0.0f,
             /* Harmonizer on,pos,interval,mix,bypass */ 0.0f, 11.0f, 7.0f, 0.4f, 0.0f,
             /* Exciter on,pos,freq,amount,bypass */ 0.0f, 12.0f, 6000.0f, 0.3f, 0.0f,
+            /* Live readings, not settings */ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+            /* Transpose on,pos,semitones,bypass */ 0.0f, 0.0f, -1.0f, 0.0f,
         }
     },
 
@@ -157,6 +159,8 @@ static const PresetDefinition kPresets[kProgramCount] =
             /* Doubler on,pos,delay,depth,mix,bypass */ 0.0f, 10.0f, 20.0f, 4.0f, 0.4f, 0.0f,
             /* Harmonizer on,pos,interval,mix,bypass */ 0.0f, 11.0f, 7.0f, 0.4f, 0.0f,
             /* Exciter on,pos,freq,amount,bypass */ 0.0f, 12.0f, 6000.0f, 0.3f, 0.0f,
+            /* Live readings, not settings */ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+            /* Transpose on,pos,semitones,bypass */ 0.0f, 0.0f, -1.0f, 0.0f,
         }
     },
 
@@ -200,6 +204,8 @@ static const PresetDefinition kPresets[kProgramCount] =
             /* Doubler on,pos,delay,depth,mix,bypass */ 0.0f, 10.0f, 20.0f, 4.0f, 0.4f, 0.0f,
             /* Harmonizer on,pos,interval,mix,bypass */ 0.0f, 11.0f, 7.0f, 0.4f, 0.0f,
             /* Exciter on,pos,freq,amount,bypass */ 0.0f, 12.0f, 6000.0f, 0.3f, 0.0f,
+            /* Live readings, not settings */ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+            /* Transpose on,pos,semitones,bypass */ 0.0f, 0.0f, -1.0f, 0.0f,
         }
     },
 };

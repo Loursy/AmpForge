@@ -370,6 +370,12 @@ enum Parameters
     // mirrors what the audio path is genuinely running at, and the EQ
     // curve is drawn from it too instead of from the UI's own guess.
     kParamSampleRate,
+    // Transpose - moves the whole guitar by a few semitones, chords included
+    // (core/TransposeBlock.hpp), e.g. to play in Eb on a guitar tuned to E.
+    kParamTransposeOn,
+    kParamTransposePosition,
+    kParamTransposeSemitones,
+    kParamTransposeBypass,
 
     kParamCount
 };
