@@ -1823,6 +1823,8 @@ namespace {
 //   are where people actually put downloaded NAM packs, and OneDrive is
 //   where Windows often *redirects* Desktop/Documents behind their back - so
 //   both spellings are needed, and on Linux so are the XDG ones.
+// - On macOS none of those are walked, only the folders the user added (see
+//   kScanCommonFolders): reading them pops up a permission prompt for each.
 // - Hidden entries and the obvious build/vendor folder names are skipped,
 //   and symlinks/junctions are not followed (both for loops and because a
 //   redirected folder would otherwise be walked twice).
@@ -1834,9 +1836,15 @@ namespace {
 //   away), but walking the user's folders and parsing headers only has to
 //   happen when the cache is cold or while the user is actively looking at
 //   the tab after a new file has had time to land.
+#if defined(__APPLE__)
+constexpr bool kScanCommonFolders = false;
+#else
+constexpr bool kScanCommonFolders = true;
+#endif
 constexpr int kLocalScanMaxDepth = 5;
 constexpr int kLocalScanEntryBudget = 30000;
 constexpr auto kLocalScanSeconds = std::chrono::seconds(15);
+std::atomic<bool> localScanOutdated{false}; // a folder was just added: don't wait for the cache
 
 bool startsWithNoCase(const std::string& value, const char* prefix)
 {
@@ -1970,6 +1978,24 @@ std::vector<std::string> localScanRoots()
             roots.push_back(normalized);
     };
 
+    // Folders the user listed, one per line, for captures kept elsewhere.
+    std::ifstream extra(configDir() + "/library_folders.txt");
+    std::string line;
+    while (std::getline(extra, line))
+    {
+        line = trim(line);
+        if (line.empty() || line[0] == '#')
+            continue;
+        if (line[0] == '~')
+            line = home + line.substr(1);
+        addRoot(line);
+    }
+
+    // macOS asks for permission once per common folder, all at once and for
+    // the whole folder. Only look in the folders the user picked there.
+    if (!kScanCommonFolders)
+        return roots;
+
     for (const char* folder : kCommonFolders)
         addRoot(home + "/" + folder);
 
@@ -2020,6 +2046,7 @@ std::vector<std::string> localScanRoots()
                 addRoot(item.path().string() + "/" + folder);
         }
     }
+
     return roots;
 }
 
@@ -2269,7 +2296,7 @@ std::vector<LibraryEntry> Client::scanLibrary()
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         const auto now = std::chrono::steady_clock::now();
-        if (!cache.valid || now - cache.refreshedAt >= kLocalScanSeconds)
+        if (localScanOutdated.exchange(false) || !cache.valid || now - cache.refreshedAt >= kLocalScanSeconds)
         {
             cache.entries = buildLocalEntries();
             cache.refreshedAt = now;
@@ -2340,6 +2367,53 @@ void Client::openUrl(const std::string& url)
 void Client::openLibraryFolder(AssetKind kind)
 {
     openFolderPath(libraryDir(kind));
+}
+
+bool Client::canPickFolder()
+{
+#if defined(_WIN32)
+    return false;
+#else
+    return true;
+#endif
+}
+
+std::string Client::pickFolder()
+{
+    std::string output;
+#if defined(__APPLE__)
+    runCommandCapture("osascript -e 'activate' -e 'POSIX path of (choose folder with prompt "
+                      "\"Choose a folder with NAM files\")' 2>/dev/null", output);
+#elif !defined(_WIN32)
+    runCommandCapture("if command -v zenity >/dev/null 2>&1; then "
+                      "zenity --file-selection --directory 2>/dev/null; "
+                      "else kdialog --getexistingdirectory ~ 2>/dev/null; fi", output);
+#endif
+    output = trim(output);
+    while (output.size() > 1 && output.back() == '/')
+        output.pop_back();
+    return output;
+}
+
+void Client::addLibraryFolder(const std::string& dir)
+{
+    const std::string path = configDir() + "/library_folders.txt";
+    std::string contents;
+    {
+        std::ifstream in(path, std::ios::binary);
+        contents.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    if (("\n" + contents + "\n").find("\n" + dir + "\n") != std::string::npos)
+        return;
+
+    std::error_code ec;
+    std::filesystem::create_directories(configDir(), ec);
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    if (!contents.empty() && contents.back() != '\n')
+        out << '\n';
+    out << dir << '\n';
+    out.close();
+    localScanOutdated = true;
 }
 
 void Client::openFolderPath(const std::string& dir)

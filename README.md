@@ -631,7 +631,10 @@ The status sidebar confirms what's loaded — filename and architecture
 **Details** link next to it opens the library view with that file
 selected, including the metadata read out of the `.nam` header.
 
-You don't have to move captures into a special folder first. The
+You don't have to move captures into a special folder first. **My files**
+on the NAM card lists your own folders: add one with **+ Add
+folder** (macOS and Linux) and its subfolders are included. On macOS only
+the folders you add are read. On Linux and Windows, the
 **Library** tab of the NAM/Cabinet card's **TONE3000** button also
 lists local `.nam` files it finds in your Desktop, Documents, Downloads
 and Music folders — on Linux including the localized folders configured
@@ -659,7 +662,9 @@ copy to manage.
   there (including ones you dropped in by hand) show up in the
   dialog's **Library** tab and load with **Load into NAM** /
   **Load into Cabinet**. The Library tab also lists `.nam` captures you
-  already have in your Desktop, Documents, Downloads and Music folders
+  already have in your Desktop, Documents, Downloads and Music folders,
+  in the folders listed in `~/.config/ampforge/library_folders.txt` (one
+  per line, `~` allowed)
   — on Linux including the localized folders from `xdg-user-dirs`
   (`~/.config/user-dirs.dirs`) — plus the same four folders inside any
   top-level `OneDrive*` folder, as **On this PC** rows; selecting one

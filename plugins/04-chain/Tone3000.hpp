@@ -273,6 +273,15 @@ public:
     // the selected row is a local .nam outside the TONE3000 download folders).
     static void openFolderPath(const std::string& dir);
 
+    // The system's "choose a folder" dialog (DPF's own browser only picks
+    // files). Blocks until it closes, so never call it from the UI thread.
+    // Returns an empty string when cancelled.
+    static bool canPickFolder();
+    static std::string pickFolder();
+
+    // Adds a folder, subfolders included, to the ones the Library scans.
+    static void addLibraryFolder(const std::string& dir);
+
     // Full path of the folder downloads go into, created on first use.
     static std::string libraryDir(AssetKind kind);
 
