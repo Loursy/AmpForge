@@ -302,7 +302,8 @@ static constexpr float kInputPanelH      = kModuleHeaderH + kKnobAreaH;
 static constexpr float kStatusPanelTop   = kRackTop + kInputPanelH + kModuleGap;
 // Shorter than before (320) now that the Input Level meter isn't
 // duplicated here too - see drawStatusSidebar()'s comment.
-static constexpr float kSidebarHeight    = 230.0f;
+static constexpr float kSidebarHeight    = 294.0f;
+static constexpr float kOutputNameRefreshSec = 1.5f;
 
 struct KnobDef
 {
@@ -838,6 +839,22 @@ protected:
         {
             refreshAudioSettings();
             anyChanged = true;
+        }
+
+        // The status sidebar's output name. Polled because on Linux the
+        // connection can change at any time from outside the app.
+        if (standaloneApp && now >= outputNameNextRefresh)
+        {
+            outputNameNextRefresh = now + std::chrono::milliseconds(static_cast<int>(kOutputNameRefreshSec * 1000.0f));
+
+            std::string name = safeString(ampforgeStandaloneAudioGetOutputName());
+            if (name.empty() && standaloneAudioAvailable)
+                name = "Not connected";
+            if (name != outputName)
+            {
+                outputName = name;
+                anyChanged = true;
+            }
         }
 
         // The update check and any auto-install run on worker threads, so
@@ -2368,7 +2385,7 @@ private:
         // overrode the real one in the UI.
         return index == kParamInputLevel || index == kParamCpuLoad ||
                index == kParamTunerFrequency || index == kParamBufferSize ||
-               index == kParamSampleRate;
+               index == kParamSampleRate || index == kParamOutputLevel;
     }
 
     // Zeroes the output-only slots in a kParamCount-sized values array
@@ -6831,6 +6848,46 @@ private:
 
         char buf[32];
 
+        const float outLevel = std::max(0.0f, std::min(1.0f, displayValues[kParamOutputLevel]));
+        const float outDb = (outLevel > 0.001f) ? 20.0f * std::log10(outLevel) : -60.0f;
+        if (outLevel > 0.001f)
+            std::snprintf(buf, sizeof(buf), "%.1f dB", outDb);
+        else
+            std::snprintf(buf, sizeof(buf), "-inf");
+        drawSidebarRow(labelX, valueX, rowY, "Output", buf);
+        rowY += 16.0f;
+
+        // -60..0 dB, so quiet playing still visibly moves it.
+        const float barW = valueX - labelX;
+        beginPath();
+        roundedRect(labelX, rowY - 3.0f, barW, 6.0f, 3.0f);
+        fillColor(Color(0, 0, 0, 0.4f));
+        fill();
+        closePath();
+        const float litW = barW * (outDb + 60.0f) / 60.0f;
+        if (litW > 1.0f)
+        {
+            beginPath();
+            roundedRect(labelX, rowY - 3.0f, litW, 6.0f, std::min(3.0f, litW * 0.5f));
+            fillPaint(linearGradient(labelX + barW * 0.7f, rowY, valueX, rowY,
+                                      kColorOn, Color(230, 70, 70)));
+            fill();
+            closePath();
+        }
+        rowY += 20.0f;
+
+        // Which device that sound is going to. Standalone only - in a DAW the
+        // host owns the output.
+        if (!outputName.empty())
+        {
+            fontSize(11.5f);
+            const std::string fittedOutput = truncateToFit(outputName, barW);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+            text(labelX, rowY, fittedOutput.c_str(), nullptr);
+        }
+        rowY += 28.0f;
+
         std::snprintf(buf, sizeof(buf), "%.0f Hz", audioSampleRate());
         drawSidebarRow(labelX, valueX, rowY, "Sample Rate", buf);
         rowY += 24.0f;
@@ -8730,6 +8787,8 @@ private:
     bool audioInputRequested = false;
     int audioInputAttemptsLeft = 0;
     std::chrono::steady_clock::time_point nextAudioInputAttempt{};
+    std::string outputName;
+    std::chrono::steady_clock::time_point outputNameNextRefresh{};
     AmpForgeUpdate::Checker updateChecker;
     AmpForgeUpdate::UpdateInfo updateInfo;
     AmpForgeUpdate::InstallResult updateInstall;

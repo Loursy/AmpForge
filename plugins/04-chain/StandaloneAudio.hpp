@@ -63,6 +63,11 @@ bool ampforgeStandaloneAudioSetOutputPort(const char* name) AMPFORGE_STANDALONE_
 // so devices appearing/disappearing outside the app show up here too).
 void ampforgeStandaloneAudioRefresh() AMPFORGE_STANDALONE_WEAK;
 
+// Name of the output AmpForge is playing through, for the status sidebar: the
+// connected JACK/PipeWire port on Linux, the default output device on macOS.
+// Empty when it isn't known (Windows, and every plugin build).
+const char* ampforgeStandaloneAudioGetOutputName() AMPFORGE_STANDALONE_WEAK;
+
 } // extern "C"
 
 #endif // AMPFORGE_STANDALONE_AUDIO_HPP_INCLUDED
