@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <filesystem>
+#include <future>
 #include <chrono>
 #include <map>
 #include <cctype>
@@ -779,6 +780,22 @@ protected:
 
         bool anyChanged = false;
 
+        if (pickedFolder.valid() && pickedFolder.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            const std::string folder = pickedFolder.get();
+            if (!folder.empty())
+            {
+                AmpForgeTone3000::Client::addLibraryFolder(folder);
+                refreshTone3000Library();
+                libraryFolder = folder;
+                libraryFolderListOpen = false;
+                librarySubfolders = true;
+                tone3000Selected = -1;
+                tone3000LibraryScroll = 0.0f;
+                repaint();
+            }
+        }
+
         // Without a JACK server (always on macOS and Windows, and on Linux
         // when neither jackd nor pipewire-jack is running) DPF's standalone
         // falls back to a native RtAudio stream that it opens output-only:
@@ -915,6 +932,7 @@ protected:
                         // A filter left over from before the download could
                         // hide the file that just landed; show everything.
                         tone3000LibraryFilter = 0;
+                        libraryFolder.clear();
                         for (std::size_t i = 0; i < tone3000Library.size(); ++i)
                         {
                             if (comparablePath(tone3000Library[i].path) ==
@@ -1708,6 +1726,29 @@ protected:
                             return true;
                         }
 
+                        const bool hasMyFiles = std::strcmp(def.stateKey, kNamModelStateKey) == 0;
+                        if (hasMyFiles)
+                        {
+                            float x, y2, w, h;
+                            myFilesRect(knobX, knobCenterY, x, y2, w, h);
+                            if (mx >= x && mx <= x + w && my >= y2 && my <= y2 + h)
+                            {
+                                openMyFiles();
+                                return true;
+                            }
+                        }
+
+                        for (const bool next : { false, true })
+                        {
+                            float stepX, stepY, stepW, stepH;
+                            fileStepRect(knobX, knobCenterY, next, hasMyFiles, stepX, stepY, stepW, stepH);
+                            if (mx >= stepX && mx <= stepX + stepW && my >= stepY && my <= stepY + stepH)
+                            {
+                                stepStateFile(def.stateKey, next);
+                                return true;
+                            }
+                        }
+
                         // The TONE3000 button sits right after the file
                         // loader on the same row; same rect
                         // drawTone3000CardButton() draws into.
@@ -1866,7 +1907,7 @@ protected:
             if (tone3000Tab == 1)
             {
                 const float maxScroll = std::max(
-                    0.0f, static_cast<float>(tone3000FilteredIndices().size()) * kTone3000RowH - g.listH);
+                    0.0f, static_cast<float>(libraryRowCount()) * kTone3000RowH - g.listH);
                 tone3000LibraryScroll = std::max(0.0f, std::min(maxScroll, tone3000LibraryScroll + delta));
             }
             else if (tone3000State.phase == AmpForgeTone3000::Phase::ChoosingModel)
@@ -5265,6 +5306,7 @@ private:
     void openTone3000(bool nam)
     {
         tone3000Open = true;
+        libraryFromCard = false;
         tone3000Tab = 0;
         tone3000Kind = nam ? AmpForgeTone3000::AssetKind::Nam : AmpForgeTone3000::AssetKind::Ir;
         tone3000DetailsNote.clear();
@@ -5353,10 +5395,13 @@ private:
     void openTone3000ForPath(const std::string& path)
     {
         tone3000Open = true;
+        libraryFromCard = false;
         tone3000Tab = 1;
         // "Show me this file" means show everything - a leftover NAM/IR
         // filter from an earlier visit must not hide the row being asked for.
         tone3000LibraryFilter = 0;
+        libraryFolder.clear();
+        libraryFolderListOpen = false;
         tone3000DetailsNote.clear();
         tone3000Client.loadStoredSession();
         tone3000State = tone3000Client.snapshot();
@@ -5387,11 +5432,271 @@ private:
         for (std::size_t i = 0; i < tone3000Library.size(); ++i)
         {
             const bool isNam = tone3000Library[i].kind == AmpForgeTone3000::AssetKind::Nam;
-            if (tone3000LibraryFilter == 0 || (tone3000LibraryFilter == 1 && isNam) ||
-                (tone3000LibraryFilter == 2 && !isNam))
+            const bool kindMatches = tone3000LibraryFilter == 0 || (tone3000LibraryFilter == 1 && isNam) ||
+                                     (tone3000LibraryFilter == 2 && !isNam);
+            if (kindMatches && inLibraryFolder(tone3000Library[i].path, libraryFolder))
                 indices.push_back(static_cast<int>(i));
         }
+
+        // The full list is newest first; inside one folder, names are easier
+        // to follow.
+        if (!libraryFolder.empty())
+            std::sort(indices.begin(), indices.end(), [this](int a, int b) {
+                return comparablePath(tone3000Library[static_cast<std::size_t>(a)].path) <
+                       comparablePath(tone3000Library[static_cast<std::size_t>(b)].path);
+            });
         return indices;
+    }
+
+    static std::string parentFolder(const std::string& path)
+    {
+        return std::filesystem::path(path).parent_path().string();
+    }
+
+    // Whether a file belongs to `folder` ("" = all), counting its subfolders
+    // when that switch is on.
+    bool inLibraryFolder(const std::string& path, const std::string& folder) const
+    {
+        if (folder.empty())
+            return true;
+        const std::string parent = comparablePath(parentFolder(path));
+        const std::string wanted = comparablePath(folder);
+        return parent == wanted || (librarySubfolders && parent.compare(0, wanted.size() + 1, wanted + "/") == 0);
+    }
+
+    // Every folder with files in the library, and how many it has.
+    std::vector<std::pair<std::string, int>> libraryFolders() const
+    {
+        std::map<std::string, int> counts;
+        for (const AmpForgeTone3000::LibraryEntry& entry : tone3000Library)
+            counts[parentFolder(entry.path)] = 0;
+        for (auto& folder : counts)
+            for (const AmpForgeTone3000::LibraryEntry& entry : tone3000Library)
+                folder.second += inLibraryFolder(entry.path, folder.first) ? 1 : 0;
+        return { counts.begin(), counts.end() };
+    }
+
+    static constexpr float kAddFolderButtonW = 190.0f;
+
+    bool showAddFolderButton() const
+    {
+        return libraryFromCard && AmpForgeTone3000::Client::canPickFolder();
+    }
+
+    // Opens the system's folder dialog; uiIdle() picks up the answer.
+    void startAddFolder()
+    {
+        if (!pickedFolder.valid())
+            pickedFolder = std::async(std::launch::async, AmpForgeTone3000::Client::pickFolder);
+    }
+
+    // Folder rows start with "Add folder...", where the system has a dialog
+    // for it, and "All folders".
+    static std::size_t allFoldersRow() { return AmpForgeTone3000::Client::canPickFolder() ? 1 : 0; }
+
+    // Rows in the list on the left: files, or folders while picking one.
+    std::size_t libraryRowCount() const
+    {
+        return libraryFolderListOpen ? libraryFolders().size() + allFoldersRow() + 1 : tone3000FilteredIndices().size();
+    }
+
+    static constexpr float kLibraryFolderChipX = 204.0f;
+    static constexpr float kLibraryFolderChipW = 156.0f;
+    static constexpr float kLibrarySubfoldersX = kLibraryFolderChipX + kLibraryFolderChipW + 8.0f;
+    static constexpr float kLibrarySubfoldersW = 92.0f;
+
+    void drawLibraryFolderRows(const Tone3000Geom& g)
+    {
+        const auto folders = libraryFolders();
+        save();
+        scissor(g.listX, g.listY, g.listW, g.listH);
+        const std::size_t allRow = allFoldersRow();
+        for (std::size_t row = 0; row <= folders.size() + allRow; ++row)
+        {
+            const float rowY = g.listY + static_cast<float>(row) * kTone3000RowH - tone3000LibraryScroll;
+            if (rowY + kTone3000RowH < g.listY || rowY > g.listY + g.listH)
+                continue;
+
+            const bool isAdd = row < allRow;
+            const bool isFolder = row > allRow;
+            const std::string path = isFolder ? folders[row - allRow - 1].first : std::string();
+            const int count = isFolder ? folders[row - allRow - 1].second : static_cast<int>(tone3000Library.size());
+            const std::string name = isAdd ? "+ Add folder..."
+                                           : (isFolder ? std::filesystem::path(path).filename().string() : "All folders");
+
+            beginPath();
+            roundedRect(g.listX, rowY + 1.0f, g.listW, kTone3000RowH - 4.0f, 6.0f);
+            fillColor(!isAdd && path == libraryFolder ? kColorButtonAccent.withAlpha(0.16f) : Color(255, 255, 255, 0.04f));
+            fill();
+            closePath();
+
+            fontSize(12.0f);
+            fillColor(kColorTextPrimary);
+            textAlign(ALIGN_LEFT | ALIGN_MIDDLE);
+            text(g.listX + 10.0f, rowY + (isFolder ? 15.0f : 21.0f),
+                 truncateToFit(name, g.listW - 60.0f).c_str(), nullptr);
+            if (isAdd)
+                continue;
+            if (isFolder)
+            {
+                fontSize(10.0f);
+                fillColor(kColorTextMuted);
+                text(g.listX + 10.0f, rowY + 31.0f, truncateToFit(path, g.listW - 60.0f).c_str(), nullptr);
+            }
+            fontSize(11.0f);
+            fillColor(kColorTextMuted);
+            textAlign(ALIGN_RIGHT | ALIGN_MIDDLE);
+            text(g.listX + g.listW - 12.0f, rowY + 21.0f, std::to_string(count).c_str(), nullptr);
+        }
+        restore();
+    }
+
+    // ---- Previous/next buttons under the file loader ----
+
+    static void fileStepRect(float fileLoaderX, float centerY, bool next, bool hasMyFiles, float& x, float& y, float& w, float& h)
+    {
+        w = hasMyFiles ? 28.0f : (kFileLoaderW - 6.0f) * 0.5f;
+        h = 22.0f;
+        x = fileLoaderX + (next ? kFileLoaderW - w : 0.0f);
+        y = centerY + kFileLoaderH * 0.5f + 8.0f;
+    }
+
+    // "My files", between the previous/next buttons of the NAM card.
+    static void myFilesRect(float fileLoaderX, float centerY, float& x, float& y, float& w, float& h)
+    {
+        x = fileLoaderX + 28.0f + 5.0f;
+        y = centerY + kFileLoaderH * 0.5f + 8.0f;
+        w = kFileLoaderW - 2.0f * 33.0f;
+        h = 22.0f;
+    }
+
+    void drawMyFilesButton(float fileLoaderX, float centerY, float alpha)
+    {
+        float x, y, w, h;
+        myFilesRect(fileLoaderX, centerY, x, y, w, h);
+        save();
+        globalAlpha(alpha);
+        beginPath();
+        roundedRect(x, y, w, h, 6.0f);
+        fillColor(Color(255, 255, 255, 0.05f));
+        fill();
+        strokeWidth(1.0f);
+        strokeColor(Color(255, 255, 255, 0.14f));
+        stroke();
+        closePath();
+        fontSize(11.0f);
+        fillColor(kColorTextPrimary);
+        textAlign(ALIGN_CENTER | ALIGN_MIDDLE);
+        text(x + w * 0.5f, y + h * 0.5f, "My files", nullptr);
+        restore();
+    }
+
+    // The Library on the folder of the loaded capture, to pick another one.
+    void openMyFiles()
+    {
+        const std::string loaded = loadedNamPath();
+        openTone3000ForPath(loaded);
+        libraryFromCard = true;
+        tone3000LibraryFilter = 1;
+        if (tone3000Selected < 0)
+        {
+            // Nothing loaded, or kept somewhere the Library doesn't look.
+            // With no files at all, the hint to add a folder shows instead.
+            libraryFolderListOpen = !tone3000Library.empty();
+            tone3000LibraryScroll = 0.0f;
+            return;
+        }
+        libraryFolder = parentFolder(tone3000Library[static_cast<std::size_t>(tone3000Selected)].path);
+        const std::vector<int> rows = tone3000FilteredIndices();
+        const auto row = std::find(rows.begin(), rows.end(), tone3000Selected);
+        tone3000LibraryScroll = static_cast<float>(row - rows.begin()) * kTone3000RowH; // clamped when drawn
+    }
+
+    void drawFileStepButtons(float fileLoaderX, float centerY, const PedalDef& def, float alpha)
+    {
+        const auto it = stateValues.find(def.stateKey);
+        const bool enabled = it != stateValues.end() && !it->second.empty();
+        save();
+        globalAlpha(enabled ? alpha : alpha * 0.4f);
+        for (const bool next : { false, true })
+        {
+            float x, y, w, h;
+            fileStepRect(fileLoaderX, centerY, next, std::strcmp(def.stateKey, kNamModelStateKey) == 0, x, y, w, h);
+            beginPath();
+            roundedRect(x, y, w, h, 6.0f);
+            fillColor(Color(255, 255, 255, 0.05f));
+            fill();
+            strokeWidth(1.0f);
+            strokeColor(Color(255, 255, 255, 0.14f));
+            stroke();
+            closePath();
+
+            const float cx = x + w * 0.5f;
+            const float cy = y + h * 0.5f;
+            const float dir = next ? 1.0f : -1.0f;
+            beginPath();
+            moveTo(cx - 2.5f * dir, cy - 4.5f);
+            lineTo(cx + 2.5f * dir, cy);
+            lineTo(cx - 2.5f * dir, cy + 4.5f);
+            strokeWidth(1.6f);
+            strokeColor(kColorTextPrimary);
+            stroke();
+            closePath();
+        }
+        restore();
+    }
+
+    // Loads the file before/after the loaded one, wrapping around: in the
+    // Library list it was picked from or, if it came from elsewhere (the file
+    // dialog, a preset), in its own folder by name. Files that don't look
+    // valid are skipped.
+    void stepStateFile(const char* key, bool next)
+    {
+        const auto it = stateValues.find(key);
+        if (it == stateValues.end() || it->second.empty())
+            return;
+
+        const std::string loaded = it->second;
+        const bool isNam = std::strcmp(key, kNamModelStateKey) == 0;
+        const std::string wantedExt = isNam ? ".nam" : ".wav";
+
+        std::vector<std::string> files;
+        if (std::find(stepFiles.begin(), stepFiles.end(), loaded) != stepFiles.end())
+        {
+            files = stepFiles;
+        }
+        else
+        {
+            std::error_code ec;
+            for (std::filesystem::directory_iterator dir(parentFolder(loaded), ec), end; !ec && dir != end; dir.increment(ec))
+            {
+                std::error_code fileEc;
+                const std::string path = dir->path().string();
+                if (comparablePath(dir->path().extension().string()) == wantedExt && dir->is_regular_file(fileEc) &&
+                    dir->path().filename().string()[0] != '.')
+                    files.push_back(path);
+            }
+            std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b) {
+                return comparablePath(a) < comparablePath(b);
+            });
+        }
+
+        const std::size_t count = files.size();
+        std::size_t index = 0;
+        while (index < count && comparablePath(files[index]) != comparablePath(loaded))
+            ++index;
+        if (index == count)
+            return;
+
+        for (std::size_t tries = 1; tries < count; ++tries)
+        {
+            index = (index + (next ? 1 : count - 1)) % count;
+            if (isNam && readNamArchitecture(files[index]).empty())
+                continue;
+            setState(key, files[index].c_str());
+            stateChanged(key, files[index].c_str()); // the standalone doesn't echo setState() back
+            return;
+        }
     }
 
     struct Tone3000Action
@@ -5497,17 +5802,21 @@ private:
         stroke();
         closePath();
 
+        const bool myFiles = libraryFromCard && tone3000Tab == 1;
+
         // Header. The blue "TONE3000" is the one place this dialog uses the
         // integration's own accent instead of the app's, so it reads as a
         // different place rather than another AmpForge panel.
         fontSize(16.0f);
         fillColor(kColorTextPrimary);
         textAlign(ALIGN_LEFT | ALIGN_TOP);
-        text(g.boxX + 22.0f, g.boxY + 16.0f, "TONE3000", nullptr);
+        text(g.boxX + 22.0f, g.boxY + 16.0f, myFiles ? "My files" : "TONE3000", nullptr);
 
         fontSize(10.5f);
         fillColor(kColorTextMuted);
-        text(g.boxX + 22.0f, g.boxY + 42.0f, "NAM models and cabinet IRs, straight into the chain.", nullptr);
+        text(g.boxX + 22.0f, g.boxY + 42.0f,
+             myFiles ? "Double-click a file to load it."
+                     : "NAM models and cabinet IRs, straight into the chain.", nullptr);
 
         drawTone3000Chip(g.browseTabX, g.tabY, g.tabW, g.tabH, "Browse", tone3000Tab == 0);
         drawTone3000Chip(g.libraryTabX, g.tabY, g.tabW, g.tabH, "Library", tone3000Tab == 1);
@@ -5935,26 +6244,59 @@ private:
         const float contentX = g.boxX + 22.0f;
 
         // Filter chips + the folder shortcut.
-        drawTone3000Chip(contentX, g.bodyTop, 58.0f, 26.0f, "All", tone3000LibraryFilter == 0);
-        drawTone3000Chip(contentX + 66.0f, g.bodyTop, 58.0f, 26.0f, "NAM", tone3000LibraryFilter == 1);
-        drawTone3000Chip(contentX + 132.0f, g.bodyTop, 58.0f, 26.0f, "IR", tone3000LibraryFilter == 2);
+        // "My files" only lists NAM files, so adding a folder takes the place
+        // of the type filter there.
+        if (showAddFolderButton())
+        {
+            drawButton(contentX, g.bodyTop, kAddFolderButtonW, 26.0f, "+ Add folder", tone3000Library.empty());
+        }
+        else
+        {
+            drawTone3000Chip(contentX, g.bodyTop, 58.0f, 26.0f, "All", tone3000LibraryFilter == 0);
+            drawTone3000Chip(contentX + 66.0f, g.bodyTop, 58.0f, 26.0f, "NAM", tone3000LibraryFilter == 1);
+            drawTone3000Chip(contentX + 132.0f, g.bodyTop, 58.0f, 26.0f, "IR", tone3000LibraryFilter == 2);
+        }
+        const std::string folderLabel = libraryFolder.empty()
+            ? "All folders" : std::filesystem::path(libraryFolder).filename().string();
+        fontSize(11.5f);
+        drawTone3000Chip(contentX + kLibraryFolderChipX, g.bodyTop, kLibraryFolderChipW, 26.0f,
+                         ("Folder: " + truncateToFit(folderLabel, kLibraryFolderChipW - 80.0f) + "  v").c_str(),
+                         libraryFolderListOpen || !libraryFolder.empty());
+        drawTone3000Chip(contentX + kLibrarySubfoldersX, g.bodyTop, kLibrarySubfoldersW, 26.0f, "Subfolders",
+                         librarySubfolders);
         drawButton(g.boxX + kTone3000BoxW - 22.0f - 116.0f, g.bodyTop, 116.0f, 26.0f, "Open folder", false);
 
         const std::vector<int> filtered = tone3000FilteredIndices();
-        const float maxScroll = std::max(0.0f, static_cast<float>(filtered.size()) * kTone3000RowH - g.listH);
+        const float maxScroll = std::max(0.0f, static_cast<float>(libraryRowCount()) * kTone3000RowH - g.listH);
         tone3000LibraryScroll = std::max(0.0f, std::min(tone3000LibraryScroll, maxScroll));
 
         // --- list
-        if (filtered.empty())
+        if (libraryFolderListOpen)
+        {
+            drawLibraryFolderRows(g);
+        }
+        else if (filtered.empty())
         {
             fontSize(11.5f);
             fillColor(kColorTextMuted);
             textAlign(ALIGN_LEFT | ALIGN_TOP);
-            if (tone3000Library.empty())
+            if (tone3000Library.empty() && showAddFolderButton())
             {
                 const std::vector<std::string> emptyLines = wrapTextLines(
+                    "Press \"+ Add folder\" and choose where you keep your .nam files. "
+                    "AmpForge remembers it.", g.listW - 8.0f);
+                drawWrappedText(g.listX + 4.0f, g.listY + 24.0f, emptyLines, 16.0f);
+            }
+            else if (tone3000Library.empty())
+            {
+                const std::vector<std::string> emptyLines = wrapTextLines(
+#if defined(__APPLE__)
+                    "No models or IRs found yet. Browse TONE3000 to add one, or pick the folder "
+                    "with your .nam files in Folder > Add folder.",
+#else
                     "No models or IRs found yet. Browse TONE3000 to add one, or keep .nam files "
                     "in Desktop, Documents, Downloads or Music - they show up here automatically.",
+#endif
                     g.listW - 8.0f);
                 drawWrappedText(g.listX + 4.0f, g.listY + 24.0f, emptyLines, 16.0f);
             }
@@ -6051,8 +6393,8 @@ private:
             fillColor(kColorTextMuted);
             textAlign(ALIGN_LEFT | ALIGN_TOP);
             const std::vector<std::string> placeholder = tone3000Library.empty()
-                ? wrapTextLines("Downloaded models, IRs and .nam files from your Desktop, Documents, "
-                                "Downloads or Music folders show up here, with their details.", textW)
+                ? wrapTextLines("Downloaded models, IRs and your own .nam files show up here, "
+                                "with their details.", textW)
                 : wrapTextLines("Select a file to see its details.", textW);
             drawWrappedText(textX, g.listY + 20.0f, placeholder, 16.0f);
             return;
@@ -6150,6 +6492,31 @@ private:
         }
     }
 
+    void loadLibraryEntry(const AmpForgeTone3000::LibraryEntry& entry)
+    {
+        // The library's "load" is the same state write the
+        // download path ends with, so both routes into a slot
+        // behave identically (including the plugin's own
+        // "keep the old model if this one fails to parse").
+        // stateChanged() is called locally for the same reason as
+        // the Done handler in uiIdle(): JACK standalone doesn't
+        // echo UI setState() back, and the card + sidebar must
+        // reflect the newly loaded file immediately.
+        const char* stateKey = (entry.kind == AmpForgeTone3000::AssetKind::Nam)
+                                   ? kNamModelStateKey
+                                   : kCabinetIRStateKey;
+        stepFiles.clear();
+        for (const int index : tone3000FilteredIndices())
+            if (tone3000Library[static_cast<std::size_t>(index)].kind == entry.kind)
+                stepFiles.push_back(tone3000Library[static_cast<std::size_t>(index)].path);
+        setState(stateKey, entry.path.c_str());
+        stateChanged(stateKey, entry.path.c_str());
+        tone3000DetailsNote = entry.kind == AmpForgeTone3000::AssetKind::Nam
+            ? "Loaded into the NAM slot."
+            : "Loaded into the Cabinet slot.";
+        repaint();
+    }
+
     void handleTone3000Click(float mx, float my)
     {
         const Tone3000Geom g = tone3000Geom();
@@ -6183,9 +6550,35 @@ private:
         {
             const float contentX = g.boxX + 22.0f;
 
-            if (inRect(contentX, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 0; repaint(); return; }
-            if (inRect(contentX + 66.0f, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 1; repaint(); return; }
-            if (inRect(contentX + 132.0f, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 2; repaint(); return; }
+            if (showAddFolderButton())
+            {
+                if (inRect(contentX, g.bodyTop, kAddFolderButtonW, 26.0f))
+                {
+                    startAddFolder();
+                    return;
+                }
+            }
+            else
+            {
+                if (inRect(contentX, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 0; repaint(); return; }
+                if (inRect(contentX + 66.0f, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 1; repaint(); return; }
+                if (inRect(contentX + 132.0f, g.bodyTop, 58.0f, 26.0f)) { tone3000LibraryFilter = 2; repaint(); return; }
+            }
+
+            if (inRect(contentX + kLibrarySubfoldersX, g.bodyTop, kLibrarySubfoldersW, 26.0f))
+            {
+                librarySubfolders = !librarySubfolders;
+                repaint();
+                return;
+            }
+
+            if (inRect(contentX + kLibraryFolderChipX, g.bodyTop, kLibraryFolderChipW, 26.0f))
+            {
+                libraryFolderListOpen = !libraryFolderListOpen;
+                tone3000LibraryScroll = 0.0f;
+                repaint();
+                return;
+            }
 
             if (inRect(g.boxX + kTone3000BoxW - 22.0f - 116.0f, g.bodyTop, 116.0f, 26.0f))
             {
@@ -6215,14 +6608,37 @@ private:
             // List rows.
             if (inRect(g.listX, g.listY, g.listW, g.listH))
             {
-                const std::vector<int> filtered = tone3000FilteredIndices();
                 const int row = static_cast<int>((my - g.listY + tone3000LibraryScroll) / kTone3000RowH);
-                if (row >= 0 && row < static_cast<int>(filtered.size()))
+                if (row < 0 || row >= static_cast<int>(libraryRowCount()))
+                    return;
+
+                if (libraryFolderListOpen)
                 {
-                    tone3000Selected = filtered[static_cast<std::size_t>(row)];
-                    tone3000DetailsNote.clear();
+                    const std::size_t folderRow = static_cast<std::size_t>(row);
+                    if (folderRow < allFoldersRow())
+                    {
+                        startAddFolder();
+                        return;
+                    }
+                    libraryFolder = (folderRow == allFoldersRow())
+                        ? std::string() : libraryFolders()[folderRow - allFoldersRow() - 1].first;
+                    libraryFolderListOpen = false;
+                    tone3000Selected = -1;
+                    tone3000LibraryScroll = 0.0f;
                     repaint();
+                    return;
                 }
+
+                const int clicked = tone3000FilteredIndices()[static_cast<std::size_t>(row)];
+                const auto now = std::chrono::steady_clock::now();
+                const bool doubleClick = clicked == tone3000Selected &&
+                    std::chrono::duration<double, std::milli>(now - libraryClickTime).count() <= kKnobDoubleClickMs;
+                libraryClickTime = now;
+                tone3000Selected = clicked;
+                tone3000DetailsNote.clear();
+                if (doubleClick)
+                    loadLibraryEntry(tone3000Library[static_cast<std::size_t>(clicked)]);
+                repaint();
                 return;
             }
 
@@ -6245,23 +6661,7 @@ private:
                 }
                 if (inRect(textX, loadY, textW, buttonH))
                 {
-                    // The library's "load" is the same state write the
-                    // download path ends with, so both routes into a slot
-                    // behave identically (including the plugin's own
-                    // "keep the old model if this one fails to parse").
-                    // stateChanged() is called locally for the same reason as
-                    // the Done handler in uiIdle(): JACK standalone doesn't
-                    // echo UI setState() back, and the card + sidebar must
-                    // reflect the newly loaded file immediately.
-                    const char* stateKey = (entry.kind == AmpForgeTone3000::AssetKind::Nam)
-                                               ? kNamModelStateKey
-                                               : kCabinetIRStateKey;
-                    setState(stateKey, entry.path.c_str());
-                    stateChanged(stateKey, entry.path.c_str());
-                    tone3000DetailsNote = entry.kind == AmpForgeTone3000::AssetKind::Nam
-                        ? "Loaded into the NAM slot."
-                        : "Loaded into the Cabinet slot.";
-                    repaint();
+                    loadLibraryEntry(entry);
                     return;
                 }
             }
@@ -6320,6 +6720,7 @@ private:
                 // land on the file that was just saved, whatever filter was
                 // active before.
                 tone3000LibraryFilter = 0;
+                libraryFolder.clear();
                 refreshTone3000Library();
                 tone3000Selected = -1;
                 for (std::size_t k = 0; k < tone3000Library.size(); ++k)
@@ -8337,6 +8738,9 @@ private:
                 if (def.hasFileLoader)
                 {
                     drawFileLoaderButton(knobX, knobCenterY, def, knobAlpha);
+                    drawFileStepButtons(knobX, knobCenterY, def, knobAlpha);
+                    if (std::strcmp(def.stateKey, kNamModelStateKey) == 0)
+                        drawMyFilesButton(knobX, knobCenterY, knobAlpha);
 
                     // NAM and Cabinet get the TONE3000 shortcut right next to
                     // their file loader: "I don't have a file, get me one".
@@ -8750,6 +9154,13 @@ private:
     AmpForgeTone3000::AssetKind tone3000Kind = AmpForgeTone3000::AssetKind::Nam;
     std::vector<AmpForgeTone3000::LibraryEntry> tone3000Library;
     int tone3000LibraryFilter = 0; // 0 = All, 1 = NAM, 2 = IR
+    std::string libraryFolder;     // only show this folder; empty = all
+    bool libraryFolderListOpen = false;
+    std::vector<std::string> stepFiles; // the list the last file was loaded from, for previous/next
+    bool librarySubfolders = true; // a folder also shows what is inside its subfolders
+    bool libraryFromCard = false;  // opened with "My files", not "TONE3000"
+    std::future<std::string> pickedFolder;
+    std::chrono::steady_clock::time_point libraryClickTime;
     int tone3000Selected = -1;
     float tone3000LibraryScroll = 0.0f;
     float tone3000ModelScroll = 0.0f;
